@@ -12,6 +12,7 @@ import {
   History,
   FileSpreadsheet,
   RefreshCw,
+  UserPlus,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type {
@@ -24,12 +25,14 @@ interface BdaAssignmentConfigModalProps {
   isOpen: boolean;
   onClose: () => void;
   onConfigUpdated: () => void;
+  onOpenAccessModal?: () => void;
 }
 
 export const BdaAssignmentConfigModal: React.FC<BdaAssignmentConfigModalProps> = ({
   isOpen,
   onClose,
   onConfigUpdated,
+  onOpenAccessModal,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'config' | 'batches'>('config');
   const [members, setMembers] = useState<BdaTeamMemberConfig[]>([]);
@@ -313,9 +316,21 @@ export const BdaAssignmentConfigModal: React.FC<BdaAssignmentConfigModalProps> =
 
               {/* All Registered BDA Members Permissions Table */}
               <div className="space-y-2.5">
-                <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
-                  2. Registered BDA Department Members ({members.length})
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-[#0F172A] uppercase tracking-wider">
+                    2. Registered BDA Department Members ({members.length})
+                  </h3>
+                  {onOpenAccessModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenAccessModal}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-50 text-[#2563EB] hover:bg-blue-100 border border-blue-200 transition-colors"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Add / Remove BDA Employees</span>
+                    </button>
+                  )}
+                </div>
                 <div className="border border-[#E2E8F0] rounded-xl overflow-hidden">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>

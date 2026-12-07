@@ -375,6 +375,105 @@ export async function listUploadBatches(
   }
 }
 
+// ─── BDA EMPLOYEE ACCESS MANAGEMENT (ADMIN & BDA MANAGER) ───
+
+/**
+ * GET /api/bda/access
+ */
+export async function getAccessDirectory(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await bdaService.getBdaAccessDirectory(req.user!.userId, req.user!.role);
+    sendSuccess(res, data, 'BDA access directory retrieved');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * POST /api/bda/access/assign
+ */
+export async function grantAccessExisting(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await bdaService.grantBdaAccessToExistingEmployee(
+      req.user!.userId,
+      req.user!.role,
+      req.body
+    );
+    sendSuccess(res, data, 'Employee granted BDA access successfully', 201);
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * POST /api/bda/access/create
+ */
+export async function createAccessEmployee(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await bdaService.createEmployeeWithBdaAccess(
+      req.user!.userId,
+      req.user!.role,
+      req.body
+    );
+    sendSuccess(res, data, 'New employee created and granted BDA access successfully', 201);
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * PATCH /api/bda/access/:userId
+ */
+export async function updateAccessMember(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await bdaService.updateBdaMemberAccess(
+      req.user!.userId,
+      req.user!.role,
+      req.params.userId,
+      req.body
+    );
+    sendSuccess(res, data, 'BDA member permissions updated successfully');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * DELETE /api/bda/access/:userId
+ */
+export async function revokeAccessMember(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await bdaService.revokeBdaAccessFromEmployee(
+      req.user!.userId,
+      req.user!.role,
+      req.params.userId
+    );
+    sendSuccess(res, data, 'BDA access removed for employee');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
 // ─── SHARED MEETING SCHEDULE HANDLERS ───
 
 /**

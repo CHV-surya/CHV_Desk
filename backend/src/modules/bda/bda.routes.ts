@@ -123,6 +123,32 @@ const updateConfigSchema = z.object({
     .min(1, 'At least one team member configuration is required'),
 });
 
+const grantExistingAccessSchema = z.object({
+  userId: z.string().uuid('Please select a valid employee'),
+  isInRotation: z.boolean().optional(),
+  canUploadExcel: z.boolean().optional(),
+});
+
+const createBdaEmployeeSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(255),
+  username: z
+    .string()
+    .trim()
+    .min(3, 'Username must be at least 3 characters')
+    .max(100)
+    .regex(/^[a-zA-Z0-9._-]+$/, 'Username can only contain letters, numbers, dots, hyphens, and underscores'),
+  email: optionalEmailOrNull,
+  password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  role: z.enum(['employee', 'manager']).optional(),
+  isInRotation: z.boolean().optional(),
+  canUploadExcel: z.boolean().optional(),
+});
+
+const updateAccessMemberSchema = z.object({
+  isInRotation: z.boolean().optional(),
+  canUploadExcel: z.boolean().optional(),
+});
+
 const createMeetingSchema = z.object({
   customerId: optionalUuidOrNull,
   clientName: z.string().min(1, 'Client name is required').max(255),
@@ -167,6 +193,13 @@ router.post('/import/confirm', validateBody(confirmImportSchema), controller.con
 router.get('/config', controller.getAssignmentConfig);
 router.put('/config', validateBody(updateConfigSchema), controller.updateAssignmentConfig);
 router.get('/batches', controller.listUploadBatches);
+
+// BDA Employee Access Management (Admin & BDA Managers)
+router.get('/access', controller.getAccessDirectory);
+router.post('/access/assign', validateBody(grantExistingAccessSchema), controller.grantAccessExisting);
+router.post('/access/create', validateBody(createBdaEmployeeSchema), controller.createAccessEmployee);
+router.patch('/access/:userId', validateBody(updateAccessMemberSchema), controller.updateAccessMember);
+router.delete('/access/:userId', controller.revokeAccessMember);
 
 // Shared Meeting Schedule (BDA Members, BDA Managers, and Admin)
 router.get('/meetings', controller.listMeetings);

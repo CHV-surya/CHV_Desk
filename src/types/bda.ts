@@ -16,6 +16,7 @@ export interface BdaPermissions {
   canAccessMeetings: boolean;
   canUploadExcel: boolean;
   canManageConfig: boolean;
+  canManageAccess?: boolean;
   canAssignCustomers: boolean;
   isBdaManager: boolean;
   isAdminMeetingOnly: boolean;
@@ -133,6 +134,25 @@ export interface BdaConfigResponse {
   activeRotation: RotationEmployee[];
   nextStartIndex: number;
   canManageConfig: boolean;
+}
+
+export interface BdaAvailableEmployee {
+  userId: string;
+  fullName: string;
+  username: string;
+  email: string | null;
+  role: 'manager' | 'employee' | string;
+  departmentNames: string[];
+}
+
+export interface BdaAccessMember extends BdaTeamMemberConfig {
+  email?: string | null;
+}
+
+export interface BdaAccessDirectoryResponse {
+  members: BdaAccessMember[];
+  availableEmployees: BdaAvailableEmployee[];
+  canCreateManager: boolean;
 }
 
 export interface DistributionCount {

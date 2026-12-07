@@ -6,6 +6,7 @@ import {
   AlertCircle,
   CheckCircle2,
   ShieldCheck,
+  UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -26,6 +27,7 @@ import { CustomerFormModal } from '../../components/bda/CustomerFormModal';
 import { CustomerDetailsModal } from '../../components/bda/CustomerDetailsModal';
 import { BdaImportModal } from '../../components/bda/BdaImportModal';
 import { BdaAssignmentConfigModal } from '../../components/bda/BdaAssignmentConfigModal';
+import { BdaAccessModal } from '../../components/bda/BdaAccessModal';
 import { MeetingScheduleTab } from '../../components/bda/MeetingScheduleTab';
 
 export const BdaWorkspacePage: React.FC = () => {
@@ -75,6 +77,7 @@ export const BdaWorkspacePage: React.FC = () => {
   const [viewingCustomer, setViewingCustomer] = useState<BdaCustomer | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
+  const [isAccessModalOpen, setIsAccessModalOpen] = useState(false);
   const [deletingCustomer, setDeletingCustomer] = useState<BdaCustomer | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -397,20 +400,33 @@ export const BdaWorkspacePage: React.FC = () => {
           </p>
         </div>
 
-        {permissions.canAccessEnquiries && activeTab === 'enquiries' && (
-          <button
-            type="button"
-            onClick={() => {
-              fetchSummary();
-              fetchCustomers();
-            }}
-            disabled={isLoadingCustomers}
-            className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] shadow-2xs transition-colors shrink-0 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCustomers ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-        )}
+        <div className="flex items-center gap-2.5 shrink-0">
+          {permissions.canManageAccess && (
+            <button
+              type="button"
+              onClick={() => setIsAccessModalOpen(true)}
+              className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white shadow-sm transition-colors shrink-0"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Manage BDA Access</span>
+            </button>
+          )}
+
+          {permissions.canAccessEnquiries && activeTab === 'enquiries' && (
+            <button
+              type="button"
+              onClick={() => {
+                fetchSummary();
+                fetchCustomers();
+              }}
+              disabled={isLoadingCustomers}
+              className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] shadow-sm transition-colors shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCustomers ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Main Workspace Tabs: Customer Enquiries & Meeting Schedule */}
@@ -509,6 +525,19 @@ export const BdaWorkspacePage: React.FC = () => {
         />
       )}
 
+      {/* BDA Employee Access Modal (Available to both Admin and BDA Manager) */}
+      {permissions.canManageAccess && (
+        <BdaAccessModal
+          isOpen={isAccessModalOpen}
+          onClose={() => setIsAccessModalOpen(false)}
+          onAccessUpdated={() => {
+            fetchPermissions();
+            fetchTeamConfig();
+            refreshDataContext();
+          }}
+        />
+      )}
+
       {/* MODALS (BDA Customer Enquiries Only — Never mounted for Admin) */}
       {permissions.canAccessEnquiries && (
         <>
@@ -557,6 +586,10 @@ export const BdaWorkspacePage: React.FC = () => {
             <BdaAssignmentConfigModal
               isOpen={isConfigModalOpen}
               onClose={() => setIsConfigModalOpen(false)}
+              onOpenAccessModal={() => {
+                setIsConfigModalOpen(false);
+                setIsAccessModalOpen(true);
+              }}
               onConfigUpdated={() => {
                 fetchPermissions();
                 fetchTeamConfig();

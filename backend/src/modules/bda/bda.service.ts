@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { db, sql as neonSql } from '../../db/index.js';
+import { hashPassword } from '../../utils/password.js';
 import {
   bdaCustomers,
   bdaUploadBatches,
@@ -101,6 +102,22 @@ export async function assertBdaManagerAccess(userId: string, userRole: string): 
     };
   }
   return bdaDeptId;
+}
+
+/**
+ * Enforces BDA Access Management privileges:
+ * - Admin: ALLOWED (can add/remove BDA employee access & manage BDA member permissions without accessing customer leads)
+ * - BDA Manager (role === 'manager' assigned to BDA department): ALLOWED
+ * - Regular BDA employees & non-BDA managers: DENIED (403)
+ */
+export async function assertBdaAccessManagementPermission(
+  userId: string,
+  userRole: string
+): Promise<string> {
+  if (userRole === 'admin') {
+    return getBdaDepartmentId();
+  }
+  return assertBdaManagerAccess(userId, userRole);
 }
 
 interface BdaMemberRecord {
@@ -301,6 +318,7 @@ export async function getBdaPermissions(userId: string, userRole: string) {
       canAccessMeetings: true,
       canUploadExcel: false,
       canManageConfig: false,
+      canManageAccess: true,
       canAssignCustomers: false,
       isBdaManager: false,
       isAdminMeetingOnly: true,
@@ -322,6 +340,7 @@ export async function getBdaPermissions(userId: string, userRole: string) {
     canAccessMeetings: true,
     canUploadExcel,
     canManageConfig: isBdaManager,
+    canManageAccess: isBdaManager,
     canAssignCustomers: isBdaManager || canUploadExcel,
     isBdaManager,
     isAdminMeetingOnly: false,
@@ -1227,6 +1246,387 @@ export async function updateBdaAssignmentConfig(
   );
 
   return getBdaTeamAndConfig(managerUserId, userRole);
+}
+
+// ─── BDA EMPLOYEE ACCESS MANAGEMENT (ADMIN & BDA MANAGER) ───
+
+export async function getBdaAccessDirectory(actorUserId: string, actorRole: string) {
+  await assertBdaAccessManagementPermission(actorUserId, actorRole);
+
+  const members = await getActiveBdaMembers();
+  const configMap = await ensureBdaMemberConfigs(members);
+  const memberIds = new Set(members.map((m) => m.id));
+
+  // Fetch all active non-admin users so Admin/Manager can grant BDA access to existing employees
+  const allActiveStaff = await db
+    .select({
+      id: users.id,
+      fullName: users.fullName,
+      username: users.username,
+      email: users.email,
+      role: users.role,
+    })
+    .from(users)
+    .where(and(eq(users.isActive, true), sql`${users.role} != 'admin'`))
+    .orderBy(asc(users.fullName));
+
+  const staffEmailMap = new Map(allActiveStaff.map((u) => [u.id, u.email]));
+
+  const currentMembers = members
+    .map((m) => {
+      const cfg = configMap.get(m.id)!;
+      return {
+        userId: m.id,
+        fullName: m.fullName,
+        username: m.username,
+        email: staffEmailMap.get(m.id) ?? null,
+        role: m.role,
+        isInRotation: cfg.isInRotation,
+        rotationOrder: cfg.rotationOrder,
+        canUploadExcel: cfg.canUploadExcel,
+        updatedAt: cfg.updatedAt.toISOString(),
+      };
+    })
+    .sort((a, b) => {
+      if (a.isInRotation !== b.isInRotation) return a.isInRotation ? -1 : 1;
+      if (a.rotationOrder !== b.rotationOrder) return a.rotationOrder - b.rotationOrder;
+      return a.fullName.localeCompare(b.fullName);
+    });
+
+  // Load current department names for available employees (not yet in BDA)
+  const availableUsers = allActiveStaff.filter((u) => !memberIds.has(u.id));
+  const availableIds = availableUsers.map((u) => u.id);
+
+  const deptByUser = new Map<string, string[]>();
+  if (availableIds.length > 0) {
+    const deptRows = await db
+      .select({
+        userId: userDepartments.userId,
+        departmentName: departments.name,
+      })
+      .from(userDepartments)
+      .innerJoin(departments, eq(userDepartments.departmentId, departments.id))
+      .where(inArray(userDepartments.userId, availableIds));
+
+    for (const row of deptRows) {
+      const list = deptByUser.get(row.userId) ?? [];
+      if (!list.includes(row.departmentName)) list.push(row.departmentName);
+      deptByUser.set(row.userId, list);
+    }
+  }
+
+  const availableEmployees = availableUsers.map((u) => ({
+    userId: u.id,
+    fullName: u.fullName,
+    username: u.username,
+    email: u.email,
+    role: u.role,
+    departmentNames: deptByUser.get(u.id) ?? [],
+  }));
+
+  return {
+    members: currentMembers,
+    availableEmployees,
+    canCreateManager: actorRole === 'admin',
+  };
+}
+
+export async function grantBdaAccessToExistingEmployee(
+  actorUserId: string,
+  actorRole: string,
+  input: {
+    userId: string;
+    isInRotation?: boolean;
+    canUploadExcel?: boolean;
+  }
+) {
+  const bdaDeptId = await assertBdaAccessManagementPermission(actorUserId, actorRole);
+
+  if (!UUID_REGEX.test(input.userId)) {
+    throw { status: 400, message: 'Invalid employee ID.' };
+  }
+
+  const [target] = await db
+    .select({
+      id: users.id,
+      fullName: users.fullName,
+      username: users.username,
+      role: users.role,
+      isActive: users.isActive,
+    })
+    .from(users)
+    .where(eq(users.id, input.userId))
+    .limit(1);
+
+  if (!target) {
+    throw { status: 404, message: 'Employee account not found.' };
+  }
+
+  if (!target.isActive) {
+    throw { status: 400, message: 'Cannot grant BDA access to an inactive employee account.' };
+  }
+
+  if (target.role === 'admin') {
+    throw {
+      status: 400,
+      message: 'Admin accounts cannot be added as BDA lead-management members.',
+    };
+  }
+
+  // Assign user to BDA department (idempotent)
+  const [existingMembership] = await db
+    .select({ id: userDepartments.id })
+    .from(userDepartments)
+    .where(
+      and(
+        eq(userDepartments.userId, target.id),
+        eq(userDepartments.departmentId, bdaDeptId)
+      )
+    )
+    .limit(1);
+
+  if (!existingMembership) {
+    await db.insert(userDepartments).values({
+      userId: target.id,
+      departmentId: bdaDeptId,
+    });
+  }
+
+  const activeRotation = await getActiveRotationEmployees();
+  const nextOrder =
+    activeRotation.reduce((max, r) => Math.max(max, r.rotationOrder), 0) + 1;
+
+  const isInRotation = input.isInRotation ?? true;
+  const canUploadExcel = input.canUploadExcel ?? (target.role === 'manager');
+  const rotationOrder = isInRotation ? nextOrder : 100 + nextOrder;
+  const nowIso = new Date().toISOString();
+
+  await neonSql`
+    INSERT INTO bda_assignment_configs (
+      user_id, is_in_rotation, rotation_order, can_upload_excel, updated_by, updated_at
+    )
+    VALUES (
+      ${target.id}::uuid,
+      ${isInRotation},
+      ${rotationOrder},
+      ${canUploadExcel},
+      ${actorUserId}::uuid,
+      ${nowIso}::timestamptz
+    )
+    ON CONFLICT (user_id) DO UPDATE SET
+      is_in_rotation = EXCLUDED.is_in_rotation,
+      rotation_order = EXCLUDED.rotation_order,
+      can_upload_excel = EXCLUDED.can_upload_excel,
+      updated_by = EXCLUDED.updated_by,
+      updated_at = EXCLUDED.updated_at
+  `;
+
+  return getBdaAccessDirectory(actorUserId, actorRole);
+}
+
+export async function createEmployeeWithBdaAccess(
+  actorUserId: string,
+  actorRole: string,
+  input: {
+    fullName: string;
+    username: string;
+    email?: string | null;
+    password: string;
+    role?: 'employee' | 'manager';
+    isInRotation?: boolean;
+    canUploadExcel?: boolean;
+  }
+) {
+  const bdaDeptId = await assertBdaAccessManagementPermission(actorUserId, actorRole);
+
+  const fullName = input.fullName.trim();
+  const username = input.username.trim().toLowerCase();
+  const email = input.email?.trim() ? input.email.trim().toLowerCase() : null;
+
+  // Only Admin can create a Manager; BDA Manager can only create Employee accounts
+  const assignedRole: 'employee' | 'manager' =
+    actorRole === 'admin' && input.role === 'manager' ? 'manager' : 'employee';
+
+  const [existingUsername] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(ilike(users.username, username))
+    .limit(1);
+
+  if (existingUsername) {
+    throw { status: 409, message: `Username "@${username}" is already taken.` };
+  }
+
+  if (email) {
+    const [existingEmail] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(ilike(users.email, email))
+      .limit(1);
+
+    if (existingEmail) {
+      throw { status: 409, message: `Email "${email}" is already registered.` };
+    }
+  }
+
+  const activeRotation = await getActiveRotationEmployees();
+  const nextOrder =
+    activeRotation.reduce((max, r) => Math.max(max, r.rotationOrder), 0) + 1;
+
+  const isInRotation = input.isInRotation ?? true;
+  const canUploadExcel = input.canUploadExcel ?? (assignedRole === 'manager');
+  const rotationOrder = isInRotation ? nextOrder : 100 + nextOrder;
+
+  const passwordHash = await hashPassword(input.password);
+
+  const [createdUser] = await db
+    .insert(users)
+    .values({
+      fullName,
+      username,
+      email,
+      passwordHash,
+      role: assignedRole,
+      isActive: true,
+    })
+    .returning();
+
+  await db.insert(userDepartments).values({
+    userId: createdUser.id,
+    departmentId: bdaDeptId,
+  });
+
+  const nowIso = new Date().toISOString();
+  await neonSql`
+    INSERT INTO bda_assignment_configs (
+      user_id, is_in_rotation, rotation_order, can_upload_excel, updated_by, updated_at
+    )
+    VALUES (
+      ${createdUser.id}::uuid,
+      ${isInRotation},
+      ${rotationOrder},
+      ${canUploadExcel},
+      ${actorUserId}::uuid,
+      ${nowIso}::timestamptz
+    )
+    ON CONFLICT (user_id) DO UPDATE SET
+      is_in_rotation = EXCLUDED.is_in_rotation,
+      rotation_order = EXCLUDED.rotation_order,
+      can_upload_excel = EXCLUDED.can_upload_excel,
+      updated_by = EXCLUDED.updated_by,
+      updated_at = EXCLUDED.updated_at
+  `;
+
+  const directory = await getBdaAccessDirectory(actorUserId, actorRole);
+  return {
+    ...directory,
+    createdUserId: createdUser.id,
+  };
+}
+
+export async function updateBdaMemberAccess(
+  actorUserId: string,
+  actorRole: string,
+  targetUserId: string,
+  input: {
+    isInRotation?: boolean;
+    canUploadExcel?: boolean;
+  }
+) {
+  await assertBdaAccessManagementPermission(actorUserId, actorRole);
+
+  if (!UUID_REGEX.test(targetUserId)) {
+    throw { status: 400, message: 'Invalid employee ID.' };
+  }
+
+  const members = await getActiveBdaMembers();
+  const target = members.find((m) => m.id === targetUserId);
+  if (!target) {
+    throw { status: 404, message: 'Employee is not currently an active BDA member.' };
+  }
+
+  const configMap = await ensureBdaMemberConfigs(members);
+  const currentCfg = configMap.get(targetUserId)!;
+
+  const nextInRotation =
+    input.isInRotation !== undefined ? input.isInRotation : currentCfg.isInRotation;
+  const nextCanUpload =
+    input.canUploadExcel !== undefined ? input.canUploadExcel : currentCfg.canUploadExcel;
+
+  let nextOrder = currentCfg.rotationOrder;
+  if (nextInRotation && !currentCfg.isInRotation) {
+    const activeRotation = await getActiveRotationEmployees();
+    nextOrder = activeRotation.reduce((max, r) => Math.max(max, r.rotationOrder), 0) + 1;
+  } else if (!nextInRotation) {
+    nextOrder = 999;
+  }
+
+  await db
+    .update(bdaAssignmentConfigs)
+    .set({
+      isInRotation: nextInRotation,
+      rotationOrder: nextOrder,
+      canUploadExcel: nextCanUpload,
+      updatedBy: actorUserId,
+      updatedAt: new Date(),
+    })
+    .where(eq(bdaAssignmentConfigs.userId, targetUserId));
+
+  return getBdaAccessDirectory(actorUserId, actorRole);
+}
+
+export async function revokeBdaAccessFromEmployee(
+  actorUserId: string,
+  actorRole: string,
+  targetUserId: string
+) {
+  const bdaDeptId = await assertBdaAccessManagementPermission(actorUserId, actorRole);
+
+  if (!UUID_REGEX.test(targetUserId)) {
+    throw { status: 400, message: 'Invalid employee ID.' };
+  }
+
+  if (targetUserId === actorUserId) {
+    throw { status: 400, message: 'You cannot remove your own BDA access.' };
+  }
+
+  const [existingMembership] = await db
+    .select({ id: userDepartments.id })
+    .from(userDepartments)
+    .where(
+      and(
+        eq(userDepartments.userId, targetUserId),
+        eq(userDepartments.departmentId, bdaDeptId)
+      )
+    )
+    .limit(1);
+
+  if (!existingMembership) {
+    throw { status: 404, message: 'Employee does not currently have BDA department access.' };
+  }
+
+  await db
+    .delete(userDepartments)
+    .where(
+      and(
+        eq(userDepartments.userId, targetUserId),
+        eq(userDepartments.departmentId, bdaDeptId)
+      )
+    );
+
+  // Disable rotation & upload flags without deleting user or customer history
+  await db
+    .update(bdaAssignmentConfigs)
+    .set({
+      isInRotation: false,
+      canUploadExcel: false,
+      rotationOrder: 999,
+      updatedBy: actorUserId,
+      updatedAt: new Date(),
+    })
+    .where(eq(bdaAssignmentConfigs.userId, targetUserId));
+
+  return getBdaAccessDirectory(actorUserId, actorRole);
 }
 
 export async function listUploadBatches(userId: string, userRole: string, limit: number = 20) {

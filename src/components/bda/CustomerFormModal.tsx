@@ -11,9 +11,17 @@ import {
   FileText,
   Clock,
   Sparkles,
+  AlertTriangle,
+  Users,
 } from 'lucide-react';
 import { ProjectSearchDropdown } from './ProjectSearchDropdown';
-import { BDA_STATUSES, type BdaCustomer, type BdaStatus } from '../../types/bda';
+import {
+  BDA_STATUSES,
+  type BdaCustomer,
+  type BdaStatus,
+  type BdaTeamMemberConfig,
+  type DuplicateMatchInfo,
+} from '../../types/bda';
 
 interface CustomerFormModalProps {
   isOpen: boolean;
@@ -21,6 +29,8 @@ interface CustomerFormModalProps {
   onSubmit: (data: any) => Promise<void>;
   initialData?: BdaCustomer | null;
   title?: string;
+  canAssign?: boolean;
+  teamMembers?: BdaTeamMemberConfig[];
 }
 
 const LEAD_SOURCES = [
@@ -41,9 +51,16 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   onSubmit,
   initialData,
   title,
+  canAssign = false,
+  teamMembers = [],
 }) => {
   const isEditing = !!initialData;
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
 
   const [customerName, setCustomerName] = useState('');
   const [companyName, setCompanyName] = useState('');
@@ -58,8 +75,10 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   const [followUpStatus, setFollowUpStatus] = useState<BdaStatus>('New');
   const [nextFollowUpDate, setNextFollowUpDate] = useState('');
   const [remarks, setRemarks] = useState('');
+  const [assignedTo, setAssignedTo] = useState<string>('');
 
   const [errors, setErrors] = useState<{ [key: string]: string }>({});
+  const [potentialMatches, setPotentialMatches] = useState<DuplicateMatchInfo[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
@@ -77,6 +96,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       setFollowUpStatus(initialData.followUpStatus || 'New');
       setNextFollowUpDate(initialData.nextFollowUpDate || '');
       setRemarks(initialData.remarks || '');
+      setAssignedTo(initialData.assignedTo || '');
     } else {
       setCustomerName('');
       setCompanyName('');
@@ -91,8 +111,10 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       setFollowUpStatus('New');
       setNextFollowUpDate('');
       setRemarks('');
+      setAssignedTo('');
     }
     setErrors({});
+    setPotentialMatches([]);
   }, [initialData, isOpen]);
 
   if (!isOpen) return null;
@@ -110,13 +132,11 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!validate()) return;
-
+  const submitPayload = async (allowPotentialDuplicate: boolean) => {
     try {
       setIsSubmitting(true);
-      await onSubmit({
+      setErrors({});
+      const payload: any = {
         customerName: customerName.trim(),
         companyName: companyName.trim() || null,
         phoneNumber: phoneNumber.trim(),
@@ -130,13 +150,34 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         followUpStatus,
         nextFollowUpDate: nextFollowUpDate || null,
         remarks: remarks.trim() || null,
-      });
+      };
+      if (canAssign) {
+        payload.assignedTo = assignedTo || null;
+      }
+      if (!isEditing && allowPotentialDuplicate) {
+        payload.allowPotentialDuplicate = true;
+      }
+      await onSubmit(payload);
+      setPotentialMatches([]);
       onClose();
     } catch (err: any) {
-      setErrors({ form: err.message || 'Failed to save customer record' });
+      const firstErr = Array.isArray(err?.errors) ? err.errors[0] : null;
+      if (err?.statusCode === 409 && firstErr?.duplicateType === 'potential_match') {
+        setPotentialMatches(firstErr.matches || []);
+        setErrors({ form: err.message });
+      } else {
+        setPotentialMatches([]);
+        setErrors({ form: err?.message || 'Failed to save customer record' });
+      }
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!validate()) return;
+    await submitPayload(false);
   };
 
   const inputBase = "w-full text-sm bg-white border rounded-xl text-[#0F172A] placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20";
@@ -175,8 +216,51 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 max-h-[calc(85vh-120px)] overflow-y-auto">
           {errors.form && (
-            <div className="p-3 text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl">
-              {errors.form}
+            <div
+              className={`p-3.5 text-sm rounded-xl border space-y-2 ${
+                potentialMatches.length > 0
+                  ? 'text-amber-900 bg-amber-50 border-amber-200'
+                  : 'text-red-700 bg-red-50 border-red-200'
+              }`}
+            >
+              <div className="flex items-start gap-2 font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errors.form}</span>
+              </div>
+              {potentialMatches.length > 0 && (
+                <div className="space-y-1.5 pl-6 text-xs">
+                  {potentialMatches.map((m, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2 rounded-lg bg-white border border-amber-200 flex items-center justify-between gap-2"
+                    >
+                      <div>
+                        <strong className="text-[#0F172A]">{m.customerName}</strong>
+                        {m.companyName && <span className="text-slate-500"> ({m.companyName})</span>}
+                        <span className="font-mono ml-2 text-slate-600">{m.phoneNumber}</span>
+                        {m.assignedToName && (
+                          <span className="ml-2 text-blue-700 font-semibold">
+                            Assigned: {m.assignedToName}
+                          </span>
+                        )}
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px] uppercase">
+                        {m.matchedOn === 'phone_only' ? 'Same Phone' : 'Same Name'}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="pt-1 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => submitPayload(true)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs transition-colors"
+                    >
+                      Confirm &amp; Register Anyway
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -414,6 +498,27 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
                 className={`${inputBase} px-3 py-2 ${inputBorder}`}
               />
             </div>
+
+            {canAssign && teamMembers.length > 0 && (
+              <div>
+                <label className="block text-xs font-semibold text-[#0F172A] mb-1 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-[#2563EB]" />
+                  Assign To BDA Employee
+                </label>
+                <select
+                  value={assignedTo}
+                  onChange={(e) => setAssignedTo(e.target.value)}
+                  className={`${inputBase} px-3 py-2 ${inputBorder} font-medium`}
+                >
+                  <option value="">{isEditing ? 'Unassigned' : 'Assign to myself (default)'}</option>
+                  {teamMembers.map((m) => (
+                    <option key={m.userId} value={m.userId}>
+                      {m.fullName} (@{m.username}) — {m.role}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Footer Actions */}

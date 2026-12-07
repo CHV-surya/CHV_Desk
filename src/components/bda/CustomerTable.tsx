@@ -34,6 +34,7 @@ interface CustomerTableProps {
   onPageChange: (page: number) => void;
   canEditCustomer: (customer: BdaCustomer) => boolean;
   canDeleteCustomer: (customer: BdaCustomer) => boolean;
+  showAssigneeBadge?: boolean;
 }
 
 export const CustomerTable: React.FC<CustomerTableProps> = ({
@@ -50,6 +51,7 @@ export const CustomerTable: React.FC<CustomerTableProps> = ({
   onPageChange,
   canEditCustomer,
   canDeleteCustomer,
+  showAssigneeBadge = false,
 }) => {
   const allSelected =
     customers.length > 0 && customers.every((c) => selectedIds.includes(c.id));
@@ -192,6 +194,19 @@ export const CustomerTable: React.FC<CustomerTableProps> = ({
                       <div className="text-[11px] text-[#64748B] truncate max-w-[180px]">
                         {c.companyName || <span className="italic text-slate-400">Individual</span>}
                       </div>
+                      {showAssigneeBadge && (
+                        <div className="mt-1">
+                          <span
+                            className={`inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              c.assignedToName
+                                ? 'bg-blue-50 text-blue-700 border-blue-200/80'
+                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {c.assignedToName ? `Assigned: ${c.assignedToName}` : 'Unassigned'}
+                          </span>
+                        </div>
+                      )}
                     </td>
 
                     {/* Contact Info */}

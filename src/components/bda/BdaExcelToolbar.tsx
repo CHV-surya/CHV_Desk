@@ -8,9 +8,9 @@ import {
   ChevronDown,
   X,
   FileSpreadsheet,
-  Check,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { BDA_STATUSES, type BdaStatus } from '../../types/bda';
+import { BDA_STATUSES, type BdaTeamMemberConfig } from '../../types/bda';
 import { useData } from '../../context/DataContext';
 
 interface BdaExcelToolbarProps {
@@ -22,6 +22,12 @@ interface BdaExcelToolbarProps {
   onProjectFilterChange: (projectId: string) => void;
   leadSourceFilter: string;
   onLeadSourceFilterChange: (source: string) => void;
+  assignedToFilter?: string;
+  onAssignedToFilterChange?: (userId: string) => void;
+  teamMembers?: BdaTeamMemberConfig[];
+  canUploadExcel?: boolean;
+  canManageConfig?: boolean;
+  onOpenConfig?: () => void;
   selectedCount: number;
   onExportAll: () => void;
   onExportFiltered: () => void;
@@ -52,6 +58,12 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
   onProjectFilterChange,
   leadSourceFilter,
   onLeadSourceFilterChange,
+  assignedToFilter = 'all',
+  onAssignedToFilterChange,
+  teamMembers = [],
+  canUploadExcel = false,
+  canManageConfig = false,
+  onOpenConfig,
   selectedCount,
   onExportAll,
   onExportFiltered,
@@ -77,13 +89,18 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
 
   const activeProjects = projects.filter((p) => p.status === 'active');
   const hasActiveFilters =
-    statusFilter !== 'all' || projectFilter !== 'all' || leadSourceFilter !== 'all' || search !== '';
+    statusFilter !== 'all' ||
+    projectFilter !== 'all' ||
+    leadSourceFilter !== 'all' ||
+    assignedToFilter !== 'all' ||
+    search !== '';
 
   const clearAllFilters = () => {
     onSearchChange('');
     onStatusFilterChange('all');
     onProjectFilterChange('all');
     onLeadSourceFilterChange('all');
+    if (onAssignedToFilterChange) onAssignedToFilterChange('all');
   };
 
   return (
@@ -171,15 +188,29 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
             )}
           </div>
 
-          {/* Import Button */}
-          <button
-            type="button"
-            onClick={onOpenImport}
-            className="flex items-center gap-2 px-3.5 py-2 text-sm font-semibold rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] shadow-2xs transition-all"
-          >
-            <Upload className="w-4 h-4 text-[#2563EB]" />
-            <span>Import Excel</span>
-          </button>
+          {/* Manager Team & Rotation Config Button */}
+          {canManageConfig && onOpenConfig && (
+            <button
+              type="button"
+              onClick={onOpenConfig}
+              className="flex items-center gap-2 px-3.5 py-2 text-sm font-semibold rounded-xl border border-purple-200 bg-purple-50/70 hover:bg-purple-100/70 text-purple-800 shadow-2xs transition-all"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-purple-600" />
+              <span>Team &amp; Rotation</span>
+            </button>
+          )}
+
+          {/* Import Button (Authorized Uploaders Only) */}
+          {canUploadExcel && (
+            <button
+              type="button"
+              onClick={onOpenImport}
+              className="flex items-center gap-2 px-3.5 py-2 text-sm font-semibold rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] shadow-2xs transition-all"
+            >
+              <Upload className="w-4 h-4 text-[#2563EB]" />
+              <span>Import Excel</span>
+            </button>
+          )}
 
           {/* Add Customer Button */}
           <button
@@ -241,6 +272,23 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
             </option>
           ))}
         </select>
+
+        {/* Assignee Filter (BDA Managers Only) */}
+        {canManageConfig && onAssignedToFilterChange && teamMembers.length > 0 && (
+          <select
+            value={assignedToFilter}
+            onChange={(e) => onAssignedToFilterChange(e.target.value)}
+            className="px-3 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] font-medium focus:outline-none focus:ring-1 focus:ring-[#2563EB]"
+          >
+            <option value="all">All Assigned Employees</option>
+            <option value="unassigned">Unassigned</option>
+            {teamMembers.map((m) => (
+              <option key={m.userId} value={m.userId}>
+                Assigned: {m.fullName}
+              </option>
+            ))}
+          </select>
+        )}
 
         {/* Clear Filters Button */}
         {hasActiveFilters && (

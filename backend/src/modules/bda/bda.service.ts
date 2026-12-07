@@ -1,39 +1,44 @@
-import { db } from '../../db/index.js';
+import crypto from 'node:crypto';
+import { db, sql as neonSql } from '../../db/index.js';
 import {
   bdaCustomers,
+  bdaUploadBatches,
+  bdaAssignmentConfigs,
+  bdaAssignmentHistory,
   projects,
   departments,
   users,
   userDepartments,
   type BdaCustomer,
 } from '../../db/schema.js';
-import { eq, and, or, sql, desc, asc, inArray, ilike } from 'drizzle-orm';
+import { eq, and, or, isNull, sql, desc, asc, inArray, ilike } from 'drizzle-orm';
 import ExcelJS from 'exceljs';
+import {
+  BDA_STATUSES,
+  type BdaStatus,
+  normalizePhone,
+  normalizeName,
+  sha256Hex,
+  evaluateDuplicate,
+  computeRoundRobinDistribution,
+  parseBdaExcelWorkbook,
+  isValidDateYYYYMMDD,
+  type DuplicateCandidate,
+  type DuplicateMatchInfo,
+  type RotationEmployee,
+  type DistributionCount,
+  type ParsedExcelRow,
+} from './bda.helpers.js';
+
+export { BDA_STATUSES, type BdaStatus };
 
 export const BDA_DEPARTMENT_SLUG = 'bda';
 
-export const BDA_STATUSES = [
-  'New',
-  'Pending',
-  'Interested',
-  'Quotation Sent',
-  'Call Back Requested',
-  'In Discussion',
-  'Converted',
-  'Not Interested',
-] as const;
-
-export type BdaStatus = (typeof BDA_STATUSES)[number];
-
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Verifies if user has permission to access BDA department
- * Admin has full access. Employees and managers must be assigned to BDA department.
- */
-export async function assertUserInBdaDepartment(userId: string, isAdmin: boolean) {
-  if (isAdmin) return true;
+// ─── DEPARTMENT & PERMISSION HELPERS ───
 
+async function getBdaDepartmentId(): Promise<string> {
   const [bdaDept] = await db
     .select({ id: departments.id })
     .from(departments)
@@ -43,41 +48,323 @@ export async function assertUserInBdaDepartment(userId: string, isAdmin: boolean
   if (!bdaDept) {
     throw { status: 404, message: 'BDA department not found' };
   }
+  return bdaDept.id;
+}
+
+/**
+ * Enforces access to BDA Customer Lead-Management APIs.
+ * - Admin: EXPLICITLY DENIED (403) — Admin has Meeting Schedule access only.
+ * - Manager / Employee: Must be assigned to the BDA department.
+ */
+export async function assertBdaLeadAccess(userId: string, userRole: string): Promise<string> {
+  if (userRole === 'admin') {
+    throw {
+      status: 403,
+      message:
+        'Forbidden: Admin users have access to the BDA Meeting Schedule only and cannot access BDA customer lead-management.',
+    };
+  }
+
+  const bdaDeptId = await getBdaDepartmentId();
 
   const [assigned] = await db
-    .select()
+    .select({ id: userDepartments.id })
     .from(userDepartments)
     .where(
       and(
         eq(userDepartments.userId, userId),
-        eq(userDepartments.departmentId, bdaDept.id)
+        eq(userDepartments.departmentId, bdaDeptId)
       )
     )
     .limit(1);
 
   if (!assigned) {
-    throw { status: 403, message: 'Forbidden: You do not have access to the BDA department workspace' };
+    throw {
+      status: 403,
+      message: 'Forbidden: You do not have access to the BDA department workspace',
+    };
   }
 
-  return true;
+  return bdaDeptId;
 }
 
 /**
- * Helper to check if a user can modify/delete a specific customer record
+ * Enforces BDA Manager privileges (e.g. Sanjay and Navya).
+ * Admin and regular BDA employees are rejected with 403.
  */
-export function canUserManageCustomer(
+export async function assertBdaManagerAccess(userId: string, userRole: string): Promise<string> {
+  const bdaDeptId = await assertBdaLeadAccess(userId, userRole);
+  if (userRole !== 'manager') {
+    throw {
+      status: 403,
+      message: 'Forbidden: BDA Manager privileges are required for this action',
+    };
+  }
+  return bdaDeptId;
+}
+
+interface BdaMemberRecord {
+  id: string;
+  fullName: string;
+  username: string;
+  role: 'admin' | 'manager' | 'employee';
+  isActive: boolean;
+}
+
+/**
+ * Dynamically fetches all active non-admin members belonging to the BDA department.
+ */
+async function getActiveBdaMembers(): Promise<BdaMemberRecord[]> {
+  const bdaDeptId = await getBdaDepartmentId();
+
+  const members = await db
+    .select({
+      id: users.id,
+      fullName: users.fullName,
+      username: users.username,
+      role: users.role,
+      isActive: users.isActive,
+    })
+    .from(userDepartments)
+    .innerJoin(users, eq(userDepartments.userId, users.id))
+    .where(
+      and(
+        eq(userDepartments.departmentId, bdaDeptId),
+        eq(users.isActive, true)
+      )
+    )
+    .orderBy(asc(users.fullName));
+
+  // Exclude Admin accounts from BDA lead rotation & uploaders
+  return members.filter((m) => m.role !== 'admin');
+}
+
+/**
+ * Determines default rotation order & Excel upload permission dynamically by matching
+ * registered BDA employee accounts (never hardcoding user IDs).
+ * Default rotation: 1. Ashwini/Aswini, 2. Mahalakshmi, 3. Navya, 4. Vilmugre.
+ * Default uploaders: Sanjay (and BDA managers) + Naveen.
+ */
+function inferDefaultMemberConfig(member: BdaMemberRecord, fallbackIdx: number): {
+  isInRotation: boolean;
+  rotationOrder: number;
+  canUploadExcel: boolean;
+} {
+  const normFull = normalizeName(member.fullName);
+  const normUser = normalizeName(member.username);
+  const matches = (tokens: string[]) =>
+    tokens.some((t) => normFull.includes(t) || normUser.includes(t));
+
+  let isInRotation = false;
+  let rotationOrder = 100 + fallbackIdx;
+
+  if (matches(['ashwini', 'aswini'])) {
+    isInRotation = true;
+    rotationOrder = 1;
+  } else if (matches(['mahalakshmi'])) {
+    isInRotation = true;
+    rotationOrder = 2;
+  } else if (matches(['navya'])) {
+    isInRotation = true;
+    rotationOrder = 3;
+  } else if (matches(['vilmugre'])) {
+    isInRotation = true;
+    rotationOrder = 4;
+  }
+
+  const canUploadExcel =
+    member.role === 'manager' || matches(['sanjay', 'sanju', 'naveen']);
+
+  return { isInRotation, rotationOrder, canUploadExcel };
+}
+
+/**
+ * Ensures every active non-admin BDA member has a persisted config row.
+ */
+async function ensureBdaMemberConfigs(members: BdaMemberRecord[]) {
+  if (members.length === 0) return new Map<string, typeof bdaAssignmentConfigs.$inferSelect>();
+
+  const memberIds = members.map((m) => m.id);
+  const existing = await db
+    .select()
+    .from(bdaAssignmentConfigs)
+    .where(inArray(bdaAssignmentConfigs.userId, memberIds));
+
+  const existingMap = new Map(existing.map((c) => [c.userId, c]));
+  const missing = members.filter((m) => !existingMap.has(m.id));
+
+  if (missing.length > 0) {
+    const toInsert = missing.map((m, idx) => {
+      const defaults = inferDefaultMemberConfig(m, idx);
+      return {
+        userId: m.id,
+        isInRotation: defaults.isInRotation,
+        rotationOrder: defaults.rotationOrder,
+        canUploadExcel: defaults.canUploadExcel,
+      };
+    });
+
+    await db
+      .insert(bdaAssignmentConfigs)
+      .values(toInsert)
+      .onConflictDoNothing({ target: bdaAssignmentConfigs.userId });
+
+    const refreshed = await db
+      .select()
+      .from(bdaAssignmentConfigs)
+      .where(inArray(bdaAssignmentConfigs.userId, memberIds));
+
+    return new Map(refreshed.map((c) => [c.userId, c]));
+  }
+
+  return existingMap;
+}
+
+/**
+ * Returns the active ordered round-robin rotation employees dynamically from DB.
+ */
+async function getActiveRotationEmployees(): Promise<RotationEmployee[]> {
+  const members = await getActiveBdaMembers();
+  const configMap = await ensureBdaMemberConfigs(members);
+
+  const inRotation: RotationEmployee[] = [];
+  for (const m of members) {
+    const cfg = configMap.get(m.id);
+    if (cfg && cfg.isInRotation) {
+      inRotation.push({
+        userId: m.id,
+        fullName: m.fullName,
+        username: m.username,
+        role: m.role,
+        rotationOrder: cfg.rotationOrder,
+      });
+    }
+  }
+
+  inRotation.sort((a, b) => {
+    if (a.rotationOrder !== b.rotationOrder) return a.rotationOrder - b.rotationOrder;
+    return a.fullName.localeCompare(b.fullName);
+  });
+
+  return inRotation;
+}
+
+/**
+ * Determines the starting index for the next round-robin batch so consecutive uploads
+ * stay evenly balanced across the rotation. Starts at 0 when no prior batch exists.
+ */
+async function getNextRoundRobinStartIndex(rotation: RotationEmployee[]): Promise<number> {
+  if (rotation.length === 0) return 0;
+
+  const [lastAssignment] = await db
+    .select({ newAssigneeId: bdaAssignmentHistory.newAssigneeId })
+    .from(bdaAssignmentHistory)
+    .where(eq(bdaAssignmentHistory.assignmentType, 'round_robin'))
+    .orderBy(desc(bdaAssignmentHistory.assignedAt), desc(bdaAssignmentHistory.id))
+    .limit(1);
+
+  if (!lastAssignment?.newAssigneeId) {
+    return 0;
+  }
+
+  const lastIdx = rotation.findIndex((r) => r.userId === lastAssignment.newAssigneeId);
+  if (lastIdx === -1) return 0;
+  return (lastIdx + 1) % rotation.length;
+}
+
+/**
+ * Checks whether a BDA member is authorized to upload Excel files.
+ */
+export async function assertBdaUploadAccess(userId: string, userRole: string): Promise<void> {
+  await assertBdaLeadAccess(userId, userRole);
+
+  const members = await getActiveBdaMembers();
+  const configMap = await ensureBdaMemberConfigs(members);
+  const cfg = configMap.get(userId);
+
+  if (!cfg || !cfg.canUploadExcel) {
+    throw {
+      status: 403,
+      message:
+        'Forbidden: You are not authorized to upload customer Excel files. Contact the BDA Manager.',
+    };
+  }
+}
+
+/**
+ * Returns capability flags for the current authenticated user in the BDA workspace.
+ */
+export async function getBdaPermissions(userId: string, userRole: string) {
+  if (userRole === 'admin') {
+    return {
+      canAccessEnquiries: false,
+      canAccessMeetings: true,
+      canUploadExcel: false,
+      canManageConfig: false,
+      canAssignCustomers: false,
+      isBdaManager: false,
+      isAdminMeetingOnly: true,
+    };
+  }
+
+  // Must be in BDA department
+  await assertBdaLeadAccess(userId, userRole);
+
+  const members = await getActiveBdaMembers();
+  const configMap = await ensureBdaMemberConfigs(members);
+  const myCfg = configMap.get(userId);
+
+  const isBdaManager = userRole === 'manager';
+  const canUploadExcel = Boolean(myCfg?.canUploadExcel);
+
+  return {
+    canAccessEnquiries: true,
+    canAccessMeetings: true,
+    canUploadExcel,
+    canManageConfig: isBdaManager,
+    canAssignCustomers: isBdaManager || canUploadExcel,
+    isBdaManager,
+    isAdminMeetingOnly: false,
+  };
+}
+
+/**
+ * Visibility filter for BDA customer records:
+ * - BDA Manager (e.g. Sanjay, Navya): sees ALL BDA customer records.
+ * - BDA Employee (e.g. Aswini, Mahalakshmi, Vilmugre, Naveen): sees ONLY records assigned to them
+ *   (or legacy unassigned records they created themselves).
+ */
+function buildCustomerVisibilityCondition(userId: string, userRole: string) {
+  if (userRole === 'manager') {
+    return undefined;
+  }
+  return or(
+    eq(bdaCustomers.assignedTo, userId),
+    and(isNull(bdaCustomers.assignedTo), eq(bdaCustomers.createdBy, userId))
+  );
+}
+
+/**
+ * Checks whether a BDA user can view/edit a specific customer record.
+ */
+export function canUserAccessCustomerRecord(
   user: { id: string; role: string },
-  customer: { createdBy: string }
-) {
-  if (user.role === 'admin' || user.role === 'manager') return true;
+  customer: { assignedTo: string | null; createdBy: string }
+): boolean {
+  if (user.role === 'admin') return false;
+  if (user.role === 'manager') return true;
+  if (customer.assignedTo) {
+    return customer.assignedTo === user.id;
+  }
   return customer.createdBy === user.id;
 }
 
-/**
- * Summary statistics for BDA Dashboard
- */
+// ─── SUMMARY & PROJECTS ───
+
 export async function getBdaSummary(userId: string, userRole: string) {
-  await assertUserInBdaDepartment(userId, userRole === 'admin');
+  await assertBdaLeadAccess(userId, userRole);
+
+  const visibilityCondition = buildCustomerVisibilityCondition(userId, userRole);
 
   const [row] = await db
     .select({
@@ -90,7 +377,8 @@ export async function getBdaSummary(userId: string, userRole: string) {
       notInterestedCount: sql<number>`count(*) filter (where ${bdaCustomers.followUpStatus} = 'Not Interested')`,
       inDiscussionCount: sql<number>`count(*) filter (where ${bdaCustomers.followUpStatus} = 'In Discussion')`,
     })
-    .from(bdaCustomers);
+    .from(bdaCustomers)
+    .where(visibilityCondition);
 
   return {
     total: Number(row?.total || 0),
@@ -104,17 +392,15 @@ export async function getBdaSummary(userId: string, userRole: string) {
   };
 }
 
-/**
- * Search active projects across all departments for cross-linking
- */
-export async function searchProjects(query?: string) {
-  const conditions = [eq(projects.status, 'active')];
+export async function searchProjects(userId: string, userRole: string, query?: string) {
+  await assertBdaLeadAccess(userId, userRole);
 
+  const conditions = [eq(projects.status, 'active')];
   if (query && query.trim()) {
     conditions.push(ilike(projects.name, `%${query.trim()}%`));
   }
 
-  const results = await db
+  return db
     .select({
       id: projects.id,
       name: projects.name,
@@ -128,9 +414,9 @@ export async function searchProjects(query?: string) {
     .where(and(...conditions))
     .orderBy(asc(projects.name))
     .limit(50);
-
-  return results;
 }
+
+// ─── CUSTOMER LISTING & DETAILS ───
 
 export interface ListCustomersParams {
   search?: string;
@@ -138,6 +424,7 @@ export interface ListCustomersParams {
   projectId?: string;
   departmentId?: string;
   leadSource?: string;
+  assignedTo?: string;
   startDate?: string;
   endDate?: string;
   page?: number;
@@ -146,23 +433,30 @@ export interface ListCustomersParams {
   sortOrder?: 'asc' | 'desc';
 }
 
-/**
- * List customer enquiries with filters, search, and pagination
- */
 export async function listCustomers(
   userId: string,
   userRole: string,
   params: ListCustomersParams
 ) {
-  await assertUserInBdaDepartment(userId, userRole === 'admin');
+  await assertBdaLeadAccess(userId, userRole);
 
   const page = Math.max(1, Number(params.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(params.limit) || 20));
   const offset = (page - 1) * limit;
 
-  const conditions = [];
+  const conditions: any[] = [];
 
-  // Search keyword across name, company, phone, email, software, and project name
+  const visibilityCondition = buildCustomerVisibilityCondition(userId, userRole);
+  if (visibilityCondition) {
+    conditions.push(visibilityCondition);
+  } else if (params.assignedTo && params.assignedTo !== 'all') {
+    if (params.assignedTo === 'unassigned') {
+      conditions.push(isNull(bdaCustomers.assignedTo));
+    } else if (UUID_REGEX.test(params.assignedTo)) {
+      conditions.push(eq(bdaCustomers.assignedTo, params.assignedTo));
+    }
+  }
+
   if (params.search && params.search.trim()) {
     const term = `%${params.search.trim()}%`;
     conditions.push(
@@ -177,27 +471,18 @@ export async function listCustomers(
     );
   }
 
-  // Filter by Follow-up status
   if (params.status && params.status !== 'all') {
     conditions.push(eq(bdaCustomers.followUpStatus, params.status));
   }
-
-  // Filter by associated project
   if (params.projectId && params.projectId !== 'all') {
     conditions.push(eq(bdaCustomers.projectId, params.projectId));
   }
-
-  // Filter by department of project
   if (params.departmentId && params.departmentId !== 'all') {
     conditions.push(eq(projects.departmentId, params.departmentId));
   }
-
-  // Filter by lead source
   if (params.leadSource && params.leadSource !== 'all') {
     conditions.push(eq(bdaCustomers.leadSource, params.leadSource));
   }
-
-  // Date range filters (enquiryDate)
   if (params.startDate) {
     conditions.push(sql`${bdaCustomers.enquiryDate} >= ${params.startDate}`);
   }
@@ -207,7 +492,6 @@ export async function listCustomers(
 
   const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-  // Sorting
   const sortDirection = params.sortOrder === 'asc' ? asc : desc;
   let orderColumn: any = bdaCustomers.enquiryDate;
   if (params.sortBy === 'customerName') orderColumn = bdaCustomers.customerName;
@@ -216,7 +500,6 @@ export async function listCustomers(
   else if (params.sortBy === 'nextFollowUpDate') orderColumn = bdaCustomers.nextFollowUpDate;
   else if (params.sortBy === 'createdAt') orderColumn = bdaCustomers.createdAt;
 
-  // Total count
   const [{ count }] = await db
     .select({ count: sql<number>`count(*)` })
     .from(bdaCustomers)
@@ -225,24 +508,20 @@ export async function listCustomers(
 
   const totalCount = Number(count || 0);
 
-  // Creator & Updater aliases
   const creatorUser = db
-    .select({
-      id: users.id,
-      fullName: users.fullName,
-      username: users.username,
-    })
+    .select({ id: users.id, fullName: users.fullName, username: users.username })
     .from(users)
     .as('creatorUser');
 
   const updaterUser = db
-    .select({
-      id: users.id,
-      fullName: users.fullName,
-      username: users.username,
-    })
+    .select({ id: users.id, fullName: users.fullName, username: users.username })
     .from(users)
     .as('updaterUser');
+
+  const assigneeUser = db
+    .select({ id: users.id, fullName: users.fullName, username: users.username })
+    .from(users)
+    .as('assigneeUser');
 
   const items = await db
     .select({
@@ -263,6 +542,11 @@ export async function listCustomers(
       followUpStatus: bdaCustomers.followUpStatus,
       remarks: bdaCustomers.remarks,
       nextFollowUpDate: bdaCustomers.nextFollowUpDate,
+      assignedTo: bdaCustomers.assignedTo,
+      assignedToName: assigneeUser.fullName,
+      assignedToUsername: assigneeUser.username,
+      uploadBatchId: bdaCustomers.uploadBatchId,
+      sourceType: bdaCustomers.sourceType,
       createdBy: bdaCustomers.createdBy,
       creatorName: creatorUser.fullName,
       creatorUsername: creatorUser.username,
@@ -277,6 +561,7 @@ export async function listCustomers(
     .leftJoin(departments, eq(projects.departmentId, departments.id))
     .leftJoin(creatorUser, eq(bdaCustomers.createdBy, creatorUser.id))
     .leftJoin(updaterUser, eq(bdaCustomers.updatedBy, updaterUser.id))
+    .leftJoin(assigneeUser, eq(bdaCustomers.assignedTo, assigneeUser.id))
     .where(whereClause)
     .orderBy(sortDirection(orderColumn), desc(bdaCustomers.createdAt))
     .limit(limit)
@@ -293,11 +578,12 @@ export async function listCustomers(
   };
 }
 
-/**
- * Get customer details by ID
- */
 export async function getCustomerById(customerId: string, userId: string, userRole: string) {
-  await assertUserInBdaDepartment(userId, userRole === 'admin');
+  await assertBdaLeadAccess(userId, userRole);
+
+  if (!UUID_REGEX.test(customerId)) {
+    throw { status: 400, message: 'Invalid customer ID format' };
+  }
 
   const creatorUser = db
     .select({ id: users.id, fullName: users.fullName, username: users.username })
@@ -308,6 +594,11 @@ export async function getCustomerById(customerId: string, userId: string, userRo
     .select({ id: users.id, fullName: users.fullName, username: users.username })
     .from(users)
     .as('updaterUser');
+
+  const assigneeUser = db
+    .select({ id: users.id, fullName: users.fullName, username: users.username })
+    .from(users)
+    .as('assigneeUser');
 
   const [customer] = await db
     .select({
@@ -328,6 +619,11 @@ export async function getCustomerById(customerId: string, userId: string, userRo
       followUpStatus: bdaCustomers.followUpStatus,
       remarks: bdaCustomers.remarks,
       nextFollowUpDate: bdaCustomers.nextFollowUpDate,
+      assignedTo: bdaCustomers.assignedTo,
+      assignedToName: assigneeUser.fullName,
+      assignedToUsername: assigneeUser.username,
+      uploadBatchId: bdaCustomers.uploadBatchId,
+      sourceType: bdaCustomers.sourceType,
       createdBy: bdaCustomers.createdBy,
       creatorName: creatorUser.fullName,
       creatorUsername: creatorUser.username,
@@ -342,6 +638,7 @@ export async function getCustomerById(customerId: string, userId: string, userRo
     .leftJoin(departments, eq(projects.departmentId, departments.id))
     .leftJoin(creatorUser, eq(bdaCustomers.createdBy, creatorUser.id))
     .leftJoin(updaterUser, eq(bdaCustomers.updatedBy, updaterUser.id))
+    .leftJoin(assigneeUser, eq(bdaCustomers.assignedTo, assigneeUser.id))
     .where(eq(bdaCustomers.id, customerId))
     .limit(1);
 
@@ -349,8 +646,77 @@ export async function getCustomerById(customerId: string, userId: string, userRo
     throw { status: 404, message: 'Customer record not found' };
   }
 
+  if (
+    !canUserAccessCustomerRecord(
+      { id: userId, role: userRole },
+      { assignedTo: customer.assignedTo, createdBy: customer.createdBy }
+    )
+  ) {
+    throw {
+      status: 403,
+      message: 'Forbidden: You do not have permission to view this customer record',
+    };
+  }
+
   return customer;
 }
+
+// ─── DUPLICATE INDEX BUILDER ───
+
+async function loadExistingCustomerDuplicateMaps(excludeCustomerId?: string) {
+  const assigneeUser = db
+    .select({ id: users.id, fullName: users.fullName })
+    .from(users)
+    .as('assigneeUser');
+
+  const existingRows = await db
+    .select({
+      id: bdaCustomers.id,
+      customerName: bdaCustomers.customerName,
+      companyName: bdaCustomers.companyName,
+      phoneNumber: bdaCustomers.phoneNumber,
+      normalizedPhone: bdaCustomers.normalizedPhone,
+      normalizedName: bdaCustomers.normalizedName,
+      assignedToName: assigneeUser.fullName,
+    })
+    .from(bdaCustomers)
+    .leftJoin(assigneeUser, eq(bdaCustomers.assignedTo, assigneeUser.id));
+
+  const byPhone = new Map<string, DuplicateCandidate[]>();
+  const byName = new Map<string, DuplicateCandidate[]>();
+
+  for (const r of existingRows) {
+    if (excludeCustomerId && r.id === excludeCustomerId) continue;
+    const normPhone = r.normalizedPhone || normalizePhone(r.phoneNumber);
+    const normName = r.normalizedName || normalizeName(r.customerName);
+
+    const cand: DuplicateCandidate = {
+      id: r.id,
+      customerName: r.customerName,
+      companyName: r.companyName,
+      phoneNumber: r.phoneNumber,
+      normalizedPhone: normPhone,
+      normalizedName: normName,
+      source: 'database',
+      assignedToName: r.assignedToName,
+    };
+
+    if (normPhone) {
+      const list = byPhone.get(normPhone) || [];
+      list.push(cand);
+      byPhone.set(normPhone, list);
+    }
+    if (normName) {
+      const list = byName.get(normName) || [];
+      list.push(cand);
+      byName.set(normName, list);
+    }
+  }
+
+  return { byPhone, byName };
+}
+
+// ─── MANUAL CUSTOMER CREATION, UPDATE, DELETE, REASSIGNMENT ───
 
 export interface CreateCustomerInput {
   customerName: string;
@@ -366,19 +732,56 @@ export interface CreateCustomerInput {
   followUpStatus?: string;
   remarks?: string | null;
   nextFollowUpDate?: string | null;
+  assignedTo?: string | null;
+  allowPotentialDuplicate?: boolean;
 }
 
-/**
- * Create a new customer enquiry
- */
 export async function createCustomer(
   input: CreateCustomerInput,
   userId: string,
   userRole: string
 ) {
-  await assertUserInBdaDepartment(userId, userRole === 'admin');
+  await assertBdaLeadAccess(userId, userRole);
 
-  // Verify project if provided
+  const trimmedName = input.customerName.trim();
+  const trimmedPhone = input.phoneNumber.trim();
+  const normPhone = normalizePhone(trimmedPhone);
+  const normName = normalizeName(trimmedName);
+
+  if (normPhone.length < 7) {
+    throw { status: 422, message: 'Please enter a valid phone number' };
+  }
+
+  // Duplicate detection on manual registration
+  const { byPhone, byName } = await loadExistingCustomerDuplicateMaps();
+  const dupResult = evaluateDuplicate(normPhone, normName, byPhone, byName);
+
+  if (dupResult.classification === 'exact_duplicate') {
+    throw {
+      status: 409,
+      message: `Duplicate customer already exists: "${dupResult.matches[0].customerName}" (${dupResult.matches[0].phoneNumber}).`,
+      errors: [
+        {
+          duplicateType: 'exact_duplicate',
+          matches: dupResult.matches,
+        },
+      ],
+    };
+  }
+
+  if (dupResult.classification === 'potential_match' && !input.allowPotentialDuplicate) {
+    throw {
+      status: 409,
+      message: `Potential duplicate detected matching "${dupResult.matches[0].customerName}" (${dupResult.matches[0].phoneNumber}). Review and confirm if you still want to register this customer.`,
+      errors: [
+        {
+          duplicateType: 'potential_match',
+          matches: dupResult.matches,
+        },
+      ],
+    };
+  }
+
   if (input.projectId) {
     const [existingProject] = await db
       .select({ id: projects.id })
@@ -391,12 +794,34 @@ export async function createCustomer(
     }
   }
 
+  // Resolve assignment permission & target assignee
+  const perms = await getBdaPermissions(userId, userRole);
+  let targetAssigneeId: string | null = userId;
+
+  if (input.assignedTo !== undefined && input.assignedTo !== null && input.assignedTo !== '') {
+    if (!perms.canAssignCustomers && input.assignedTo !== userId) {
+      throw {
+        status: 403,
+        message: 'Forbidden: Only BDA Managers or authorized uploaders can assign customers to other employees',
+      };
+    }
+
+    const members = await getActiveBdaMembers();
+    const isValidBdaMember = members.some((m) => m.id === input.assignedTo);
+    if (!isValidBdaMember) {
+      throw { status: 400, message: 'Selected assignee must be an active BDA department member' };
+    }
+    targetAssigneeId = input.assignedTo;
+  } else if (userRole === 'manager' && input.assignedTo === null) {
+    targetAssigneeId = null;
+  }
+
   const [newCustomer] = await db
     .insert(bdaCustomers)
     .values({
-      customerName: input.customerName.trim(),
+      customerName: trimmedName,
       companyName: input.companyName?.trim() || null,
-      phoneNumber: input.phoneNumber.trim(),
+      phoneNumber: trimmedPhone,
       email: input.email?.trim() || null,
       location: input.location?.trim() || null,
       projectId: input.projectId || null,
@@ -407,10 +832,28 @@ export async function createCustomer(
       followUpStatus: input.followUpStatus || 'New',
       remarks: input.remarks?.trim() || null,
       nextFollowUpDate: input.nextFollowUpDate || null,
+      assignedTo: targetAssigneeId,
+      normalizedPhone: normPhone,
+      normalizedName: normName,
+      uploadBatchId: null,
+      sourceType: 'manual',
       createdBy: userId,
       updatedBy: userId,
     })
     .returning();
+
+  // Log initial manual assignment history
+  if (targetAssigneeId) {
+    await db.insert(bdaAssignmentHistory).values({
+      customerId: newCustomer.id,
+      previousAssigneeId: null,
+      newAssigneeId: targetAssigneeId,
+      assignedBy: userId,
+      assignmentType: 'manual',
+      uploadBatchId: null,
+      notes: 'Manual customer registration',
+    });
+  }
 
   return getCustomerById(newCustomer.id, userId, userRole);
 }
@@ -429,17 +872,19 @@ export interface UpdateCustomerInput {
   followUpStatus?: string;
   remarks?: string | null;
   nextFollowUpDate?: string | null;
+  assignedTo?: string | null;
 }
 
-/**
- * Update an existing customer enquiry
- */
 export async function updateCustomer(
   customerId: string,
   input: UpdateCustomerInput,
   user: { id: string; role: string }
 ) {
-  await assertUserInBdaDepartment(user.id, user.role === 'admin');
+  await assertBdaLeadAccess(user.id, user.role);
+
+  if (!UUID_REGEX.test(customerId)) {
+    throw { status: 400, message: 'Invalid customer ID format' };
+  }
 
   const [existing] = await db
     .select()
@@ -451,8 +896,11 @@ export async function updateCustomer(
     throw { status: 404, message: 'Customer record not found' };
   }
 
-  if (!canUserManageCustomer(user, existing)) {
-    throw { status: 403, message: 'Forbidden: You do not have permission to modify this customer record' };
+  if (!canUserAccessCustomerRecord(user, existing)) {
+    throw {
+      status: 403,
+      message: 'Forbidden: You do not have permission to modify this customer record',
+    };
   }
 
   if (input.projectId) {
@@ -472,9 +920,23 @@ export async function updateCustomer(
     updatedAt: new Date(),
   };
 
-  if (input.customerName !== undefined) updateData.customerName = input.customerName.trim();
-  if (input.companyName !== undefined) updateData.companyName = input.companyName ? input.companyName.trim() : null;
-  if (input.phoneNumber !== undefined) updateData.phoneNumber = input.phoneNumber.trim();
+  if (input.customerName !== undefined) {
+    const trimmed = input.customerName.trim();
+    updateData.customerName = trimmed;
+    updateData.normalizedName = normalizeName(trimmed);
+  }
+  if (input.companyName !== undefined) {
+    updateData.companyName = input.companyName ? input.companyName.trim() : null;
+  }
+  if (input.phoneNumber !== undefined) {
+    const trimmed = input.phoneNumber.trim();
+    const normPhone = normalizePhone(trimmed);
+    if (normPhone.length < 7) {
+      throw { status: 422, message: 'Please enter a valid phone number' };
+    }
+    updateData.phoneNumber = trimmed;
+    updateData.normalizedPhone = normPhone;
+  }
   if (input.email !== undefined) updateData.email = input.email ? input.email.trim() : null;
   if (input.location !== undefined) updateData.location = input.location ? input.location.trim() : null;
   if (input.projectId !== undefined) updateData.projectId = input.projectId || null;
@@ -486,22 +948,64 @@ export async function updateCustomer(
   if (input.remarks !== undefined) updateData.remarks = input.remarks ? input.remarks.trim() : null;
   if (input.nextFollowUpDate !== undefined) updateData.nextFollowUpDate = input.nextFollowUpDate || null;
 
+  // Handle reassignment ONLY if BDA Manager explicitly changes assignedTo
+  let reassignmentOccurred = false;
+  let newAssigneeId: string | null = existing.assignedTo;
+
+  if (input.assignedTo !== undefined && input.assignedTo !== existing.assignedTo) {
+    if (user.role !== 'manager') {
+      throw {
+        status: 403,
+        message: 'Forbidden: Only BDA Managers can reassign customer records',
+      };
+    }
+
+    if (input.assignedTo) {
+      const members = await getActiveBdaMembers();
+      if (!members.some((m) => m.id === input.assignedTo)) {
+        throw { status: 400, message: 'Selected assignee must be an active BDA member' };
+      }
+      newAssigneeId = input.assignedTo;
+    } else {
+      newAssigneeId = null;
+    }
+
+    updateData.assignedTo = newAssigneeId;
+    reassignmentOccurred = true;
+  }
+
   await db
     .update(bdaCustomers)
     .set(updateData)
     .where(eq(bdaCustomers.id, customerId));
 
+  if (reassignmentOccurred) {
+    await db.insert(bdaAssignmentHistory).values({
+      customerId,
+      previousAssigneeId: existing.assignedTo,
+      newAssigneeId,
+      assignedBy: user.id,
+      assignmentType: 'reassignment',
+      uploadBatchId: null,
+      notes: 'Manager reassignment via customer update',
+    });
+  }
+
   return getCustomerById(customerId, user.id, user.role);
 }
 
-/**
- * Delete a customer enquiry
- */
-export async function deleteCustomer(
+export async function assignCustomer(
   customerId: string,
-  user: { id: string; role: string }
+  newAssigneeId: string | null,
+  notes: string | null,
+  managerUserId: string,
+  userRole: string
 ) {
-  await assertUserInBdaDepartment(user.id, user.role === 'admin');
+  await assertBdaManagerAccess(managerUserId, userRole);
+
+  if (!UUID_REGEX.test(customerId)) {
+    throw { status: 400, message: 'Invalid customer ID format' };
+  }
 
   const [existing] = await db
     .select()
@@ -513,8 +1017,113 @@ export async function deleteCustomer(
     throw { status: 404, message: 'Customer record not found' };
   }
 
-  if (!canUserManageCustomer(user, existing)) {
-    throw { status: 403, message: 'Forbidden: You do not have permission to delete this customer record' };
+  if (newAssigneeId) {
+    const members = await getActiveBdaMembers();
+    if (!members.some((m) => m.id === newAssigneeId)) {
+      throw { status: 400, message: 'Selected assignee must be an active BDA member' };
+    }
+  }
+
+  await neonSql.transaction((txn) => [
+    txn`
+      UPDATE bda_customers
+      SET assigned_to = ${newAssigneeId}::uuid,
+          updated_by = ${managerUserId}::uuid,
+          updated_at = NOW()
+      WHERE id = ${customerId}::uuid
+    `,
+    txn`
+      INSERT INTO bda_assignment_history (
+        customer_id, previous_assignee_id, new_assignee_id, assigned_by, assignment_type, notes
+      )
+      VALUES (
+        ${customerId}::uuid,
+        ${existing.assignedTo}::uuid,
+        ${newAssigneeId}::uuid,
+        ${managerUserId}::uuid,
+        'reassignment',
+        ${notes || 'Reassigned by BDA Manager'}
+      )
+    `,
+  ]);
+
+  return getCustomerById(customerId, managerUserId, userRole);
+}
+
+export async function getCustomerAssignmentHistory(
+  customerId: string,
+  userId: string,
+  userRole: string
+) {
+  // Validates access to this customer record first
+  await getCustomerById(customerId, userId, userRole);
+
+  const prevUser = db
+    .select({ id: users.id, fullName: users.fullName })
+    .from(users)
+    .as('prevUser');
+  const nextUser = db
+    .select({ id: users.id, fullName: users.fullName })
+    .from(users)
+    .as('nextUser');
+  const actorUser = db
+    .select({ id: users.id, fullName: users.fullName })
+    .from(users)
+    .as('actorUser');
+
+  const rows = await db
+    .select({
+      id: bdaAssignmentHistory.id,
+      customerId: bdaAssignmentHistory.customerId,
+      previousAssigneeId: bdaAssignmentHistory.previousAssigneeId,
+      previousAssigneeName: prevUser.fullName,
+      newAssigneeId: bdaAssignmentHistory.newAssigneeId,
+      newAssigneeName: nextUser.fullName,
+      assignedBy: bdaAssignmentHistory.assignedBy,
+      assignedByName: actorUser.fullName,
+      assignmentType: bdaAssignmentHistory.assignmentType,
+      uploadBatchId: bdaAssignmentHistory.uploadBatchId,
+      notes: bdaAssignmentHistory.notes,
+      assignedAt: bdaAssignmentHistory.assignedAt,
+    })
+    .from(bdaAssignmentHistory)
+    .leftJoin(prevUser, eq(bdaAssignmentHistory.previousAssigneeId, prevUser.id))
+    .leftJoin(nextUser, eq(bdaAssignmentHistory.newAssigneeId, nextUser.id))
+    .leftJoin(actorUser, eq(bdaAssignmentHistory.assignedBy, actorUser.id))
+    .where(eq(bdaAssignmentHistory.customerId, customerId))
+    .orderBy(desc(bdaAssignmentHistory.assignedAt));
+
+  return rows.map((r) => ({
+    ...r,
+    assignedAt: r.assignedAt.toISOString(),
+  }));
+}
+
+export async function deleteCustomer(
+  customerId: string,
+  user: { id: string; role: string }
+) {
+  await assertBdaLeadAccess(user.id, user.role);
+
+  if (!UUID_REGEX.test(customerId)) {
+    throw { status: 400, message: 'Invalid customer ID format' };
+  }
+
+  const [existing] = await db
+    .select()
+    .from(bdaCustomers)
+    .where(eq(bdaCustomers.id, customerId))
+    .limit(1);
+
+  if (!existing) {
+    throw { status: 404, message: 'Customer record not found' };
+  }
+
+  if (!canUserAccessCustomerRecord(user, existing)) {
+    throw {
+      status: 403,
+      message: 'Forbidden: You do not have permission to delete this customer record',
+    };
   }
 
   await db.delete(bdaCustomers).where(eq(bdaCustomers.id, customerId));
@@ -522,9 +1131,667 @@ export async function deleteCustomer(
   return { success: true, message: 'Customer record deleted successfully' };
 }
 
-/**
- * Generate Excel Workbook for export
- */
+// ─── ASSIGNMENT ROTATION & UPLOAD PERMISSION CONFIGURATION (BDA MANAGER) ───
+
+export async function getBdaTeamAndConfig(userId: string, userRole: string) {
+  const perms = await getBdaPermissions(userId, userRole);
+  if (!perms.canAccessEnquiries) {
+    throw {
+      status: 403,
+      message: 'Forbidden: Admin users cannot access BDA team assignment configuration',
+    };
+  }
+
+  const members = await getActiveBdaMembers();
+  const configMap = await ensureBdaMemberConfigs(members);
+
+  const memberConfigs = members.map((m) => {
+    const cfg = configMap.get(m.id)!;
+    return {
+      userId: m.id,
+      fullName: m.fullName,
+      username: m.username,
+      role: m.role,
+      isInRotation: cfg.isInRotation,
+      rotationOrder: cfg.rotationOrder,
+      canUploadExcel: cfg.canUploadExcel,
+      updatedAt: cfg.updatedAt.toISOString(),
+    };
+  });
+
+  memberConfigs.sort((a, b) => {
+    if (a.isInRotation !== b.isInRotation) return a.isInRotation ? -1 : 1;
+    if (a.rotationOrder !== b.rotationOrder) return a.rotationOrder - b.rotationOrder;
+    return a.fullName.localeCompare(b.fullName);
+  });
+
+  const activeRotation = await getActiveRotationEmployees();
+  const nextStartIndex = await getNextRoundRobinStartIndex(activeRotation);
+
+  return {
+    members: memberConfigs,
+    activeRotation,
+    nextStartIndex,
+    canManageConfig: perms.canManageConfig,
+  };
+}
+
+export async function updateBdaAssignmentConfig(
+  managerUserId: string,
+  userRole: string,
+  entries: Array<{
+    userId: string;
+    isInRotation: boolean;
+    rotationOrder: number;
+    canUploadExcel: boolean;
+  }>
+) {
+  await assertBdaManagerAccess(managerUserId, userRole);
+
+  const members = await getActiveBdaMembers();
+  const validMemberIds = new Set(members.map((m) => m.id));
+
+  for (const entry of entries) {
+    if (!validMemberIds.has(entry.userId)) {
+      throw {
+        status: 400,
+        message: `User ${entry.userId} is not an active non-admin member of the BDA department`,
+      };
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+
+  await neonSql.transaction((txn) =>
+    entries.map((entry) =>
+      txn`
+        INSERT INTO bda_assignment_configs (
+          user_id, is_in_rotation, rotation_order, can_upload_excel, updated_by, updated_at
+        )
+        VALUES (
+          ${entry.userId}::uuid,
+          ${entry.isInRotation},
+          ${entry.rotationOrder},
+          ${entry.canUploadExcel},
+          ${managerUserId}::uuid,
+          ${nowIso}::timestamptz
+        )
+        ON CONFLICT (user_id) DO UPDATE SET
+          is_in_rotation = EXCLUDED.is_in_rotation,
+          rotation_order = EXCLUDED.rotation_order,
+          can_upload_excel = EXCLUDED.can_upload_excel,
+          updated_by = EXCLUDED.updated_by,
+          updated_at = EXCLUDED.updated_at
+      `
+    )
+  );
+
+  return getBdaTeamAndConfig(managerUserId, userRole);
+}
+
+export async function listUploadBatches(userId: string, userRole: string, limit: number = 20) {
+  await assertBdaManagerAccess(userId, userRole);
+
+  const rows = await db
+    .select({
+      id: bdaUploadBatches.id,
+      uploadedBy: bdaUploadBatches.uploadedBy,
+      uploaderName: users.fullName,
+      uploaderUsername: users.username,
+      fileName: bdaUploadBatches.fileName,
+      totalRows: bdaUploadBatches.totalRows,
+      importedCount: bdaUploadBatches.importedCount,
+      exactDuplicateCount: bdaUploadBatches.exactDuplicateCount,
+      potentialMatchCount: bdaUploadBatches.potentialMatchCount,
+      invalidCount: bdaUploadBatches.invalidCount,
+      updatedCount: bdaUploadBatches.updatedCount,
+      distributionSummary: bdaUploadBatches.distributionSummary,
+      createdAt: bdaUploadBatches.createdAt,
+    })
+    .from(bdaUploadBatches)
+    .innerJoin(users, eq(bdaUploadBatches.uploadedBy, users.id))
+    .orderBy(desc(bdaUploadBatches.createdAt))
+    .limit(Math.min(Math.max(limit, 1), 100));
+
+  return rows.map((r) => ({
+    ...r,
+    distributionSummary: r.distributionSummary
+      ? (() => {
+          try {
+            return JSON.parse(r.distributionSummary);
+          } catch {
+            return [];
+          }
+        })()
+      : [],
+    createdAt: r.createdAt.toISOString(),
+  }));
+}
+
+// ─── EXCEL IMPORT PREVIEW & CONFIRM (WITH DUPLICATE DETECTION & ROUND-ROBIN) ───
+
+export type PreviewRowStatus =
+  | 'unique'
+  | 'exact_duplicate'
+  | 'potential_match'
+  | 'invalid'
+  | 'sync_update';
+
+export interface PreviewRowDTO {
+  rowNumber: number;
+  recordId: string | null;
+  customerName: string;
+  companyName: string | null;
+  phoneNumber: string;
+  email: string | null;
+  location: string | null;
+  requiredSoftware: string;
+  projectName: string | null;
+  projectId: string | null;
+  leadSource: string | null;
+  enquiryDate: string;
+  followUpStatus: BdaStatus;
+  nextFollowUpDate: string | null;
+  remarks: string | null;
+  normalizedPhone: string;
+  normalizedName: string;
+  status: PreviewRowStatus;
+  validationErrors: string[];
+  matches: DuplicateMatchInfo[];
+  assignedPreviewUserId?: string | null;
+  assignedPreviewName?: string | null;
+}
+
+export async function previewExcelImport(
+  buffer: Buffer,
+  fileName: string,
+  user: { id: string; role: string }
+) {
+  await assertBdaUploadAccess(user.id, user.role);
+
+  const activeProjects = await db
+    .select({ id: projects.id, name: projects.name })
+    .from(projects)
+    .where(eq(projects.status, 'active'));
+
+  const { rows: parsedRows } = await parseBdaExcelWorkbook(buffer, activeProjects);
+
+  if (parsedRows.length === 0) {
+    throw { status: 400, message: 'No non-empty customer rows found in the uploaded Excel file.' };
+  }
+
+  // Load existing database customers for duplicate & Record ID matching
+  const { byPhone, byName } = await loadExistingCustomerDuplicateMaps();
+
+  const existingByIdRows = await db
+    .select({ id: bdaCustomers.id, assignedTo: bdaCustomers.assignedTo, createdBy: bdaCustomers.createdBy })
+    .from(bdaCustomers);
+  const existingByIdMap = new Map(existingByIdRows.map((r) => [r.id, r]));
+
+  const activeRotation = await getActiveRotationEmployees();
+  const nextStartIndex = await getNextRoundRobinStartIndex(activeRotation);
+
+  const previewRows: PreviewRowDTO[] = [];
+  let validCount = 0;
+  let uniqueCount = 0;
+  let exactDuplicateCount = 0;
+  let potentialMatchCount = 0;
+  let invalidCount = 0;
+  let syncUpdateCount = 0;
+
+  // Track in-file candidates as we scan top-to-bottom to detect duplicates inside the file too
+  const inFileByPhone = new Map<string, DuplicateCandidate[]>();
+  const inFileByName = new Map<string, DuplicateCandidate[]>();
+
+  // Combine DB + in-file lookup helper
+  const checkCombined = (normPhone: string, normName: string) => {
+    const combinedPhone = new Map<string, DuplicateCandidate[]>();
+    const combinedName = new Map<string, DuplicateCandidate[]>();
+
+    if (normPhone) {
+      combinedPhone.set(normPhone, [
+        ...(byPhone.get(normPhone) || []),
+        ...(inFileByPhone.get(normPhone) || []),
+      ]);
+    }
+    if (normName) {
+      combinedName.set(normName, [
+        ...(byName.get(normName) || []),
+        ...(inFileByName.get(normName) || []),
+      ]);
+    }
+    return evaluateDuplicate(normPhone, normName, combinedPhone, combinedName);
+  };
+
+  for (const row of parsedRows) {
+    if (row.validationErrors.length > 0) {
+      invalidCount++;
+      previewRows.push({
+        ...row,
+        status: 'invalid',
+        matches: [],
+      });
+      continue;
+    }
+
+    // Check if this is an offline-sync update row (existing Record ID UUID)
+    if (row.recordId && existingByIdMap.has(row.recordId)) {
+      const existingRec = existingByIdMap.get(row.recordId)!;
+      if (!canUserAccessCustomerRecord(user, existingRec)) {
+        invalidCount++;
+        previewRows.push({
+          ...row,
+          status: 'invalid',
+          validationErrors: ['You do not have permission to update this existing Record ID'],
+          matches: [],
+        });
+        continue;
+      }
+
+      validCount++;
+      syncUpdateCount++;
+      previewRows.push({
+        ...row,
+        status: 'sync_update',
+        matches: [],
+      });
+      continue;
+    }
+
+    validCount++;
+    const dupCheck = checkCombined(row.normalizedPhone, row.normalizedName);
+
+    if (dupCheck.classification === 'exact_duplicate') {
+      exactDuplicateCount++;
+      previewRows.push({
+        ...row,
+        status: 'exact_duplicate',
+        matches: dupCheck.matches,
+      });
+    } else if (dupCheck.classification === 'potential_match') {
+      potentialMatchCount++;
+      previewRows.push({
+        ...row,
+        status: 'potential_match',
+        matches: dupCheck.matches,
+      });
+      // Register in-file so later rows in the same file also compare against it
+      const cand: DuplicateCandidate = {
+        rowNumber: row.rowNumber,
+        customerName: row.customerName,
+        companyName: row.companyName,
+        phoneNumber: row.phoneNumber,
+        normalizedPhone: row.normalizedPhone,
+        normalizedName: row.normalizedName,
+        source: 'in_file',
+      };
+      if (row.normalizedPhone) {
+        const list = inFileByPhone.get(row.normalizedPhone) || [];
+        list.push(cand);
+        inFileByPhone.set(row.normalizedPhone, list);
+      }
+      if (row.normalizedName) {
+        const list = inFileByName.get(row.normalizedName) || [];
+        list.push(cand);
+        inFileByName.set(row.normalizedName, list);
+      }
+    } else {
+      uniqueCount++;
+      previewRows.push({
+        ...row,
+        status: 'unique',
+        matches: [],
+      });
+      const cand: DuplicateCandidate = {
+        rowNumber: row.rowNumber,
+        customerName: row.customerName,
+        companyName: row.companyName,
+        phoneNumber: row.phoneNumber,
+        normalizedPhone: row.normalizedPhone,
+        normalizedName: row.normalizedName,
+        source: 'in_file',
+      };
+      if (row.normalizedPhone) {
+        const list = inFileByPhone.get(row.normalizedPhone) || [];
+        list.push(cand);
+        inFileByPhone.set(row.normalizedPhone, list);
+      }
+      if (row.normalizedName) {
+        const list = inFileByName.get(row.normalizedName) || [];
+        list.push(cand);
+        inFileByName.set(row.normalizedName, list);
+      }
+    }
+  }
+
+  // Compute expected round-robin distribution for all unique rows (in exact Excel row order)
+  const uniqueRows = previewRows.filter((r) => r.status === 'unique');
+  const { assignments, distribution } = computeRoundRobinDistribution(
+    uniqueRows,
+    activeRotation,
+    nextStartIndex
+  );
+
+  for (const { row, assignee } of assignments) {
+    row.assignedPreviewUserId = assignee?.userId || null;
+    row.assignedPreviewName = assignee?.fullName || null;
+  }
+
+  return {
+    fileName: fileName || 'customers.xlsx',
+    fileHash: sha256Hex(buffer),
+    idempotencyKey: crypto.randomUUID(),
+    summary: {
+      totalRows: parsedRows.length,
+      validCount,
+      uniqueCount,
+      exactDuplicateCount,
+      potentialMatchCount,
+      invalidCount,
+      syncUpdateCount,
+      readyToImportCount: uniqueCount,
+    },
+    activeRotation,
+    nextStartIndex,
+    expectedDistribution: distribution,
+    rows: previewRows,
+  };
+}
+
+export interface ConfirmImportRowInput {
+  rowNumber: number;
+  recordId?: string | null;
+  customerName: string;
+  companyName?: string | null;
+  phoneNumber: string;
+  email?: string | null;
+  location?: string | null;
+  requiredSoftware: string;
+  projectId?: string | null;
+  leadSource?: string | null;
+  enquiryDate: string;
+  followUpStatus?: string;
+  nextFollowUpDate?: string | null;
+  remarks?: string | null;
+  mode?: 'insert' | 'sync_update';
+}
+
+export interface ConfirmExcelImportInput {
+  fileName: string;
+  fileHash: string;
+  idempotencyKey?: string;
+  totalRows: number;
+  exactDuplicateCount: number;
+  potentialMatchCount: number;
+  invalidCount: number;
+  rowsToImport: ConfirmImportRowInput[];
+}
+
+export async function confirmExcelImport(
+  input: ConfirmExcelImportInput,
+  user: { id: string; role: string }
+) {
+  await assertBdaUploadAccess(user.id, user.role);
+
+  const idempotencyKey = input.idempotencyKey?.trim() || null;
+
+  // Idempotency check: prevent duplicate records or duplicate assignments on retries
+  if (idempotencyKey) {
+    const [existingBatch] = await db
+      .select()
+      .from(bdaUploadBatches)
+      .where(eq(bdaUploadBatches.idempotencyKey, idempotencyKey))
+      .limit(1);
+
+    if (existingBatch) {
+      return {
+        alreadyProcessed: true,
+        batchId: existingBatch.id,
+        fileName: existingBatch.fileName,
+        totalRows: existingBatch.totalRows,
+        importedCount: existingBatch.importedCount,
+        updatedCount: existingBatch.updatedCount,
+        skippedDuplicatesCount: existingBatch.exactDuplicateCount,
+        distribution: existingBatch.distributionSummary
+          ? JSON.parse(existingBatch.distributionSummary)
+          : [],
+      };
+    }
+  }
+
+  // Re-verify existing database customers server-side to guarantee zero exact duplicates
+  const { byPhone, byName } = await loadExistingCustomerDuplicateMaps();
+
+  const insertCandidates: Array<ConfirmImportRowInput & { normalizedPhone: string; normalizedName: string }> = [];
+  const updateCandidates: ConfirmImportRowInput[] = [];
+  let serverSkippedDuplicates = 0;
+
+  const seenInBatchKeys = new Set<string>();
+
+  for (const row of input.rowsToImport) {
+    if (row.mode === 'sync_update' && row.recordId && UUID_REGEX.test(row.recordId)) {
+      updateCandidates.push(row);
+      continue;
+    }
+
+    const trimmedName = row.customerName?.trim();
+    const trimmedPhone = row.phoneNumber?.trim();
+    const normPhone = normalizePhone(trimmedPhone);
+    const normName = normalizeName(trimmedName);
+
+    if (!trimmedName || normPhone.length < 7) {
+      continue;
+    }
+
+    const batchKey = `${normPhone}::${normName}`;
+    if (seenInBatchKeys.has(batchKey)) {
+      serverSkippedDuplicates++;
+      continue;
+    }
+
+    const dbDup = evaluateDuplicate(normPhone, normName, byPhone, byName);
+    if (dbDup.classification === 'exact_duplicate') {
+      serverSkippedDuplicates++;
+      continue;
+    }
+
+    seenInBatchKeys.add(batchKey);
+    insertCandidates.push({
+      ...row,
+      customerName: trimmedName,
+      phoneNumber: trimmedPhone,
+      normalizedPhone: normPhone,
+      normalizedName: normName,
+    });
+  }
+
+  // Compute balanced round-robin assignments in preserved Excel row order
+  const activeRotation = await getActiveRotationEmployees();
+  const nextStartIndex = await getNextRoundRobinStartIndex(activeRotation);
+  const { assignments, distribution } = computeRoundRobinDistribution(
+    insertCandidates,
+    activeRotation,
+    nextStartIndex
+  );
+
+  // Create upload batch + insert all customers + insert assignment history atomically
+  const batchId = crypto.randomUUID();
+  const totalExactDupes = (input.exactDuplicateCount || 0) + serverSkippedDuplicates;
+  const distJson = JSON.stringify(distribution);
+
+  // Prepare UUIDs for each inserted customer so we can insert customer + history in the same transaction
+  const preparedInserts = assignments.map(({ row, assignee }) => ({
+    customerId: crypto.randomUUID(),
+    row,
+    assigneeId: assignee?.userId || null,
+    status:
+      row.followUpStatus && BDA_STATUSES.includes(row.followUpStatus as BdaStatus)
+        ? row.followUpStatus
+        : 'New',
+    enquiryDate:
+      row.enquiryDate && isValidDateYYYYMMDD(row.enquiryDate)
+        ? row.enquiryDate
+        : new Date().toISOString().split('T')[0],
+    nextFollowUpDate:
+      row.nextFollowUpDate && isValidDateYYYYMMDD(row.nextFollowUpDate)
+        ? row.nextFollowUpDate
+        : null,
+    projectId: row.projectId && UUID_REGEX.test(row.projectId) ? row.projectId : null,
+  }));
+
+  // Apply any offline-sync updates (without ever overwriting existing assigned_to)
+  let updatedCount = 0;
+  for (const upd of updateCandidates) {
+    if (!upd.recordId) continue;
+    const [existing] = await db
+      .select()
+      .from(bdaCustomers)
+      .where(eq(bdaCustomers.id, upd.recordId))
+      .limit(1);
+    if (!existing || !canUserAccessCustomerRecord(user, existing)) continue;
+
+    const trimmedName = upd.customerName?.trim() || existing.customerName;
+    const trimmedPhone = upd.phoneNumber?.trim() || existing.phoneNumber;
+    const nextStatus =
+      upd.followUpStatus && BDA_STATUSES.includes(upd.followUpStatus as BdaStatus)
+        ? upd.followUpStatus
+        : existing.followUpStatus;
+
+    await db
+      .update(bdaCustomers)
+      .set({
+        customerName: trimmedName,
+        normalizedName: normalizeName(trimmedName),
+        companyName: upd.companyName !== undefined ? upd.companyName?.trim() || null : existing.companyName,
+        phoneNumber: trimmedPhone,
+        normalizedPhone: normalizePhone(trimmedPhone),
+        email: upd.email !== undefined ? upd.email?.trim() || null : existing.email,
+        location: upd.location !== undefined ? upd.location?.trim() || null : existing.location,
+        requiredSoftware: upd.requiredSoftware?.trim() || existing.requiredSoftware,
+        leadSource: upd.leadSource !== undefined ? upd.leadSource?.trim() || null : existing.leadSource,
+        followUpStatus: nextStatus,
+        nextFollowUpDate:
+          upd.nextFollowUpDate && isValidDateYYYYMMDD(upd.nextFollowUpDate)
+            ? upd.nextFollowUpDate
+            : existing.nextFollowUpDate,
+        remarks: upd.remarks !== undefined ? upd.remarks?.trim() || null : existing.remarks,
+        updatedBy: user.id,
+        updatedAt: new Date(),
+      })
+      .where(eq(bdaCustomers.id, upd.recordId));
+
+    updatedCount++;
+  }
+
+  // Transactionally record batch, insert customers, and log round-robin assignment history
+  // Chunk statements safely inside a single transaction
+  await neonSql.transaction((txn) => {
+    const stmts: any[] = [];
+
+    stmts.push(
+      txn`
+        INSERT INTO bda_upload_batches (
+          id, uploaded_by, file_name, file_hash, idempotency_key,
+          total_rows, imported_count, exact_duplicate_count, potential_match_count,
+          invalid_count, updated_count, distribution_summary
+        )
+        VALUES (
+          ${batchId}::uuid,
+          ${user.id}::uuid,
+          ${input.fileName || 'customers.xlsx'},
+          ${input.fileHash},
+          ${idempotencyKey},
+          ${input.totalRows || insertCandidates.length + updateCandidates.length},
+          ${preparedInserts.length},
+          ${totalExactDupes},
+          ${input.potentialMatchCount || 0},
+          ${input.invalidCount || 0},
+          ${updatedCount},
+          ${distJson}
+        )
+      `
+    );
+
+    const baseTimeMs = Date.now();
+    preparedInserts.forEach((item, idx) => {
+      // Preserve strict ordering timestamps (1ms apart) for deterministic round-robin cursor
+      const assignedAtIso = new Date(baseTimeMs + idx).toISOString();
+
+      stmts.push(
+        txn`
+          INSERT INTO bda_customers (
+            id, customer_name, company_name, phone_number, email, location,
+            project_id, required_software, lead_source, enquiry_date,
+            follow_up_status, remarks, next_follow_up_date,
+            assigned_to, normalized_phone, normalized_name,
+            upload_batch_id, source_type, created_by, updated_by, created_at, updated_at
+          )
+          VALUES (
+            ${item.customerId}::uuid,
+            ${item.row.customerName},
+            ${item.row.companyName?.trim() || null},
+            ${item.row.phoneNumber},
+            ${item.row.email?.trim() || null},
+            ${item.row.location?.trim() || null},
+            ${item.projectId}::uuid,
+            ${item.row.requiredSoftware?.trim() || 'General Enquiry'},
+            ${item.row.leadSource?.trim() || 'Excel Import'},
+            ${item.enquiryDate}::date,
+            ${item.status},
+            ${item.row.remarks?.trim() || null},
+            ${item.nextFollowUpDate}::date,
+            ${item.assigneeId}::uuid,
+            ${item.row.normalizedPhone},
+            ${item.row.normalizedName},
+            ${batchId}::uuid,
+            'excel_import',
+            ${user.id}::uuid,
+            ${user.id}::uuid,
+            ${assignedAtIso}::timestamptz,
+            ${assignedAtIso}::timestamptz
+          )
+        `
+      );
+
+      if (item.assigneeId) {
+        stmts.push(
+          txn`
+            INSERT INTO bda_assignment_history (
+              customer_id, previous_assignee_id, new_assignee_id,
+              assigned_by, assignment_type, upload_batch_id, notes, assigned_at
+            )
+            VALUES (
+              ${item.customerId}::uuid,
+              NULL,
+              ${item.assigneeId}::uuid,
+              ${user.id}::uuid,
+              'round_robin',
+              ${batchId}::uuid,
+              ${`Excel import row ${item.row.rowNumber}`},
+              ${assignedAtIso}::timestamptz
+            )
+          `
+        );
+      }
+    });
+
+    return stmts;
+  });
+
+  return {
+    alreadyProcessed: false,
+    batchId,
+    fileName: input.fileName,
+    totalRows: input.totalRows,
+    importedCount: preparedInserts.length,
+    updatedCount,
+    skippedDuplicatesCount: totalExactDupes,
+    distribution,
+  };
+}
+
+// ─── EXCEL EXPORT (PRESERVED & SCOPED TO USER VISIBILITY) ───
+
 export async function generateCustomersExcel(
   userId: string,
   userRole: string,
@@ -533,9 +1800,13 @@ export async function generateCustomersExcel(
     filterParams?: ListCustomersParams;
   }
 ) {
-  await assertUserInBdaDepartment(userId, userRole === 'admin');
+  await assertBdaLeadAccess(userId, userRole);
 
-  const conditions = [];
+  const conditions: any[] = [];
+  const visibilityCondition = buildCustomerVisibilityCondition(userId, userRole);
+  if (visibilityCondition) {
+    conditions.push(visibilityCondition);
+  }
 
   if (options.customerIds && options.customerIds.length > 0) {
     conditions.push(inArray(bdaCustomers.id, options.customerIds));
@@ -578,6 +1849,11 @@ export async function generateCustomersExcel(
     .from(users)
     .as('creatorUser');
 
+  const assigneeUser = db
+    .select({ id: users.id, fullName: users.fullName, username: users.username })
+    .from(users)
+    .as('assigneeUser');
+
   const records = await db
     .select({
       id: bdaCustomers.id,
@@ -586,25 +1862,23 @@ export async function generateCustomersExcel(
       phoneNumber: bdaCustomers.phoneNumber,
       email: bdaCustomers.email,
       location: bdaCustomers.location,
-      projectId: bdaCustomers.projectId,
       projectName: projects.name,
       departmentName: departments.name,
       requiredSoftware: bdaCustomers.requiredSoftware,
-      requirements: bdaCustomers.requirements,
       leadSource: bdaCustomers.leadSource,
       enquiryDate: bdaCustomers.enquiryDate,
       followUpStatus: bdaCustomers.followUpStatus,
       remarks: bdaCustomers.remarks,
       nextFollowUpDate: bdaCustomers.nextFollowUpDate,
-      createdBy: bdaCustomers.createdBy,
+      assignedToName: assigneeUser.fullName,
       creatorName: creatorUser.fullName,
-      createdAt: bdaCustomers.createdAt,
       updatedAt: bdaCustomers.updatedAt,
     })
     .from(bdaCustomers)
     .leftJoin(projects, eq(bdaCustomers.projectId, projects.id))
     .leftJoin(departments, eq(projects.departmentId, departments.id))
     .leftJoin(creatorUser, eq(bdaCustomers.createdBy, creatorUser.id))
+    .leftJoin(assigneeUser, eq(bdaCustomers.assignedTo, assigneeUser.id))
     .where(whereClause)
     .orderBy(desc(bdaCustomers.enquiryDate), desc(bdaCustomers.createdAt));
 
@@ -614,7 +1888,6 @@ export async function generateCustomersExcel(
   workbook.created = new Date();
   workbook.modified = new Date();
 
-  // 1. Data Sheet
   const sheet = workbook.addWorksheet('BDA Customer Directory', {
     views: [{ state: 'frozen', ySplit: 1 }],
   });
@@ -631,33 +1904,20 @@ export async function generateCustomersExcel(
     { header: 'Department', key: 'departmentName', width: 20 },
     { header: 'Lead Source', key: 'leadSource', width: 18 },
     { header: 'Enquiry Date', key: 'enquiryDate', width: 16 },
-    { header: 'Follow-up Status', key: 'followUpStatus', width: 22 },
-    { header: 'Next Follow-up Date', key: 'nextFollowUpDate', width: 20 },
+    { header: 'Status', key: 'followUpStatus', width: 22 },
+    { header: 'Next Follow-up', key: 'nextFollowUpDate', width: 20 },
     { header: 'Remarks / Follow-up Notes', key: 'remarks', width: 40 },
+    { header: 'Assigned To', key: 'assignedToName', width: 22 },
     { header: 'Created By', key: 'creatorName', width: 22 },
     { header: 'Last Updated', key: 'updatedAt', width: 22 },
   ];
 
-  // Header styling (CHVApps Navy Blue branding)
   const headerRow = sheet.getRow(1);
   headerRow.height = 32;
   headerRow.eachCell((cell) => {
-    cell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FF0F2A4A' }, // Corporate Dark Navy
-    };
-    cell.font = {
-      name: 'Segoe UI',
-      size: 11,
-      bold: true,
-      color: { argb: 'FFFFFFFF' },
-    };
-    cell.alignment = {
-      vertical: 'middle',
-      horizontal: 'center',
-      wrapText: true,
-    };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F2A4A' } };
+    cell.font = { name: 'Segoe UI', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = {
       top: { style: 'thin', color: { argb: 'FF334E68' } },
       left: { style: 'thin', color: { argb: 'FF334E68' } },
@@ -666,7 +1926,6 @@ export async function generateCustomersExcel(
     };
   });
 
-  // Populate data rows
   records.forEach((rec, idx) => {
     const isEven = idx % 2 === 0;
     const row = sheet.addRow({
@@ -684,6 +1943,7 @@ export async function generateCustomersExcel(
       followUpStatus: rec.followUpStatus,
       nextFollowUpDate: rec.nextFollowUpDate || '-',
       remarks: rec.remarks || '-',
+      assignedToName: rec.assignedToName || 'Unassigned',
       creatorName: rec.creatorName || '-',
       updatedAt: rec.updatedAt ? new Date(rec.updatedAt).toISOString().split('T')[0] : '-',
     });
@@ -699,382 +1959,10 @@ export async function generateCustomersExcel(
         right: { style: 'thin', color: { argb: 'FFE5E7EB' } },
       };
       if (isEven) {
-        cell.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FFF9FAFB' },
-        };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF9FAFB' } };
       }
     });
   });
 
-  // 2. Instructions Sheet
-  const instructionsSheet = workbook.addWorksheet('Instructions');
-  instructionsSheet.columns = [
-    { header: 'Section', key: 'section', width: 28 },
-    { header: 'Details & Instructions', key: 'details', width: 85 },
-  ];
-
-  const instHeader = instructionsSheet.getRow(1);
-  instHeader.height = 30;
-  instHeader.eachCell((cell) => {
-    cell.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FF1E3A8A' },
-    };
-    cell.font = { name: 'Segoe UI', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
-    cell.alignment = { vertical: 'middle', horizontal: 'center' };
-  });
-
-  const instructions = [
-    {
-      section: 'PURPOSE',
-      details: 'This workbook allows offline review and editing of customer enquiries. Updated files can be imported directly into WorkTrack to sync changes.',
-    },
-    {
-      section: 'RECORD ID (CRITICAL)',
-      details: 'DO NOT alter or remove Column A (Record ID). This unique UUID is used by WorkTrack to identify and update the corresponding customer in Neon PostgreSQL.',
-    },
-    {
-      section: 'EDITABLE COLUMNS',
-      details: 'You can safely edit: Phone Number, Email, Location, Required Software, Lead Source, Follow-up Status, Next Follow-up Date, and Remarks.',
-    },
-    {
-      section: 'READ-ONLY COLUMNS',
-      details: 'Record ID, Associated Project, Department, Created By, and Last Updated are managed by the system and cannot be changed through Excel import.',
-    },
-    {
-      section: 'PERMITTED STATUSES',
-      details: 'Follow-up Status must strictly match one of: New, Pending, Interested, Quotation Sent, Call Back Requested, In Discussion, Converted, Not Interested.',
-    },
-    {
-      section: 'DATE FORMAT',
-      details: 'Enter dates in YYYY-MM-DD format (e.g., 2026-11-25) for Next Follow-up Date.',
-    },
-    {
-      section: 'HOW TO SYNC',
-      details: '1. Save your changes in Excel.\n2. Open the BDA Workspace in WorkTrack.\n3. Click "Import Excel" and choose this file.\n4. Review the sync report summarizing updated, unchanged, and failed rows.',
-    },
-  ];
-
-  instructions.forEach((item) => {
-    const row = instructionsSheet.addRow(item);
-    row.height = 32;
-    row.getCell(1).font = { bold: true, name: 'Segoe UI', size: 10, color: { argb: 'FF0F2A4A' } };
-    row.getCell(2).font = { name: 'Segoe UI', size: 10 };
-    row.getCell(2).alignment = { wrapText: true, vertical: 'middle' };
-  });
-
   return workbook;
-}
-
-function getCellString(val: any): string {
-  if (val === null || val === undefined) return '';
-  if (typeof val === 'string') return val.trim();
-  if (typeof val === 'number') return String(val).trim();
-  if (val instanceof Date) {
-    if (isNaN(val.getTime())) return '';
-    return val.toISOString().split('T')[0];
-  }
-  if (typeof val === 'object') {
-    if (val.text) return String(val.text).trim();
-    if (val.result) return getCellString(val.result);
-    if (Array.isArray(val.richText)) {
-      return val.richText.map((t: any) => t.text || '').join('').trim();
-    }
-  }
-  return String(val).trim();
-}
-
-function parseDateCell(val: any): string | null {
-  if (val === null || val === undefined || val === '') return null;
-  if (val instanceof Date) {
-    if (isNaN(val.getTime())) return null;
-    const y = val.getFullYear();
-    const m = String(val.getMonth() + 1).padStart(2, '0');
-    const d = String(val.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-  const s = getCellString(val);
-  if (!s || s === '-') return null;
-  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
-  }
-  const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
-  if (dmyMatch) {
-    return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}-${dmyMatch[1].padStart(2, '0')}`;
-  }
-  return s;
-}
-
-export interface ImportRowResult {
-  rowNumber: number;
-  recordId?: string;
-  customerName?: string;
-  status: 'updated' | 'unchanged' | 'failed';
-  message: string;
-  changedFields?: string[];
-}
-
-export interface ImportSummary {
-  totalRows: number;
-  updatedCount: number;
-  unchangedCount: number;
-  failedCount: number;
-  details: ImportRowResult[];
-}
-
-/**
- * Import and synchronize offline Excel customer changes with Neon PostgreSQL
- */
-export async function importCustomersExcel(
-  buffer: Buffer,
-  user: { id: string; role: string }
-): Promise<ImportSummary> {
-  await assertUserInBdaDepartment(user.id, user.role === 'admin');
-
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer as any);
-
-  // Find target sheet (prefer "BDA Customer Directory" or fallback to first sheet)
-  let sheet = workbook.getWorksheet('BDA Customer Directory');
-  if (!sheet) {
-    sheet = workbook.worksheets[0];
-  }
-
-  if (!sheet || sheet.rowCount < 2) {
-    throw { status: 400, message: 'The uploaded Excel file does not contain any customer records' };
-  }
-
-  // Map header row
-  const headerMap: { [key: string]: number } = {};
-  const headerRow = sheet.getRow(1);
-  headerRow.eachCell((cell, colNumber) => {
-    const rawVal = getCellString(cell.value).toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (rawVal.includes('recordid') || rawVal === 'id') headerMap['id'] = colNumber;
-    else if (rawVal.includes('customername') || rawVal === 'name') headerMap['customerName'] = colNumber;
-    else if (rawVal.includes('companyname') || rawVal === 'company') headerMap['companyName'] = colNumber;
-    else if (rawVal.includes('phone') || rawVal.includes('mobile')) headerMap['phoneNumber'] = colNumber;
-    else if (rawVal.includes('email')) headerMap['email'] = colNumber;
-    else if (rawVal.includes('location') || rawVal.includes('city')) headerMap['location'] = colNumber;
-    else if (rawVal.includes('software') || rawVal.includes('service')) headerMap['requiredSoftware'] = colNumber;
-    else if (rawVal.includes('leadsource') || rawVal.includes('source')) headerMap['leadSource'] = colNumber;
-    else if (rawVal.includes('enquirydate')) headerMap['enquiryDate'] = colNumber;
-    else if (rawVal.includes('followupstatus') || rawVal.includes('status')) headerMap['followUpStatus'] = colNumber;
-    else if (rawVal.includes('nextfollowupdate') || rawVal.includes('nextdate')) headerMap['nextFollowUpDate'] = colNumber;
-    else if (rawVal.includes('remark') || rawVal.includes('notes')) headerMap['remarks'] = colNumber;
-  });
-
-  if (!headerMap['id']) {
-    throw {
-      status: 400,
-      message: 'Missing "Record ID" column in the uploaded Excel sheet. Record ID is required for database synchronization.',
-    };
-  }
-
-  const results: ImportRowResult[] = [];
-  let updatedCount = 0;
-  let unchangedCount = 0;
-  let failedCount = 0;
-
-  // Process rows starting from row 2
-  for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
-    const row = sheet.getRow(rowNumber);
-    
-    // Check if entire row is empty
-    const rawId = getCellString(row.getCell(headerMap['id']).value);
-    if (!rawId) {
-      // Skip trailing empty rows
-      continue;
-    }
-
-    if (!UUID_REGEX.test(rawId)) {
-      failedCount++;
-      results.push({
-        rowNumber,
-        recordId: rawId,
-        status: 'failed',
-        message: `Invalid Record ID format "${rawId}". Must be a valid UUID.`,
-      });
-      continue;
-    }
-
-    // Fetch existing record
-    const [existing] = await db
-      .select()
-      .from(bdaCustomers)
-      .where(eq(bdaCustomers.id, rawId))
-      .limit(1);
-
-    if (!existing) {
-      failedCount++;
-      results.push({
-        rowNumber,
-        recordId: rawId,
-        status: 'failed',
-        message: `Record not found in database for ID: ${rawId}`,
-      });
-      continue;
-    }
-
-    // Permission check
-    if (!canUserManageCustomer(user, existing)) {
-      failedCount++;
-      results.push({
-        rowNumber,
-        recordId: rawId,
-        customerName: existing.customerName,
-        status: 'failed',
-        message: `Permission denied: You do not have permission to modify record for "${existing.customerName}"`,
-      });
-      continue;
-    }
-
-    // Extract modifiable fields
-    const newCustomerName = headerMap['customerName']
-      ? getCellString(row.getCell(headerMap['customerName']).value)
-      : existing.customerName;
-    const newCompanyName = headerMap['companyName']
-      ? getCellString(row.getCell(headerMap['companyName']).value)
-      : existing.companyName;
-    const newPhone = headerMap['phoneNumber']
-      ? getCellString(row.getCell(headerMap['phoneNumber']).value)
-      : existing.phoneNumber;
-    const newEmail = headerMap['email']
-      ? getCellString(row.getCell(headerMap['email']).value)
-      : existing.email;
-    const newLocation = headerMap['location']
-      ? getCellString(row.getCell(headerMap['location']).value)
-      : existing.location;
-    const newSoftware = headerMap['requiredSoftware']
-      ? getCellString(row.getCell(headerMap['requiredSoftware']).value)
-      : existing.requiredSoftware;
-    const newLeadSource = headerMap['leadSource']
-      ? getCellString(row.getCell(headerMap['leadSource']).value)
-      : existing.leadSource;
-    const newStatus = headerMap['followUpStatus']
-      ? getCellString(row.getCell(headerMap['followUpStatus']).value)
-      : existing.followUpStatus;
-    const newNextDate = headerMap['nextFollowUpDate']
-      ? parseDateCell(row.getCell(headerMap['nextFollowUpDate']).value)
-      : existing.nextFollowUpDate;
-    const newRemarks = headerMap['remarks']
-      ? getCellString(row.getCell(headerMap['remarks']).value)
-      : existing.remarks;
-
-    // Validate phone number
-    if (!newPhone || newPhone === '-') {
-      failedCount++;
-      results.push({
-        rowNumber,
-        recordId: rawId,
-        customerName: existing.customerName,
-        status: 'failed',
-        message: 'Phone number cannot be empty.',
-      });
-      continue;
-    }
-
-    // Validate follow-up status
-    if (newStatus && !BDA_STATUSES.includes(newStatus as BdaStatus)) {
-      failedCount++;
-      results.push({
-        rowNumber,
-        recordId: rawId,
-        customerName: existing.customerName,
-        status: 'failed',
-        message: `Invalid Follow-up Status "${newStatus}". Must be one of: ${BDA_STATUSES.join(', ')}`,
-      });
-      continue;
-    }
-
-    // Determine changed fields
-    const changes: Partial<BdaCustomer> = {};
-    const changedFields: string[] = [];
-
-    const norm = (v: any) => (v === '-' || v === undefined || v === null ? '' : String(v).trim());
-
-    if (newCustomerName && norm(newCustomerName) !== norm(existing.customerName)) {
-      changes.customerName = newCustomerName;
-      changedFields.push('Customer Name');
-    }
-    if (norm(newCompanyName) !== norm(existing.companyName)) {
-      changes.companyName = newCompanyName === '-' || !newCompanyName ? null : newCompanyName;
-      changedFields.push('Company Name');
-    }
-    if (norm(newPhone) !== norm(existing.phoneNumber)) {
-      changes.phoneNumber = newPhone;
-      changedFields.push('Phone Number');
-    }
-    if (norm(newEmail) !== norm(existing.email)) {
-      changes.email = newEmail === '-' || !newEmail ? null : newEmail;
-      changedFields.push('Email');
-    }
-    if (norm(newLocation) !== norm(existing.location)) {
-      changes.location = newLocation === '-' || !newLocation ? null : newLocation;
-      changedFields.push('Location');
-    }
-    if (newSoftware && norm(newSoftware) !== norm(existing.requiredSoftware)) {
-      changes.requiredSoftware = newSoftware;
-      changedFields.push('Required Software');
-    }
-    if (norm(newLeadSource) !== norm(existing.leadSource)) {
-      changes.leadSource = newLeadSource === '-' || !newLeadSource ? null : newLeadSource;
-      changedFields.push('Lead Source');
-    }
-    if (newStatus && norm(newStatus) !== norm(existing.followUpStatus)) {
-      changes.followUpStatus = newStatus;
-      changedFields.push('Follow-up Status');
-    }
-    if (norm(newNextDate) !== norm(existing.nextFollowUpDate)) {
-      changes.nextFollowUpDate = newNextDate === '-' || !newNextDate ? null : newNextDate;
-      changedFields.push('Next Follow-up Date');
-    }
-    if (norm(newRemarks) !== norm(existing.remarks)) {
-      changes.remarks = newRemarks === '-' || !newRemarks ? null : newRemarks;
-      changedFields.push('Remarks');
-    }
-
-    // Check if anything changed
-    if (changedFields.length === 0) {
-      unchangedCount++;
-      results.push({
-        rowNumber,
-        recordId: rawId,
-        customerName: existing.customerName,
-        status: 'unchanged',
-        message: 'No changes detected',
-      });
-      continue;
-    }
-
-    // Update in database
-    changes.updatedBy = user.id;
-    changes.updatedAt = new Date();
-
-    await db
-      .update(bdaCustomers)
-      .set(changes)
-      .where(eq(bdaCustomers.id, rawId));
-
-    updatedCount++;
-    results.push({
-      rowNumber,
-      recordId: rawId,
-      customerName: changes.customerName || existing.customerName,
-      status: 'updated',
-      message: `Updated fields: ${changedFields.join(', ')}`,
-      changedFields,
-    });
-  }
-
-  return {
-    totalRows: updatedCount + unchangedCount + failedCount,
-    updatedCount,
-    unchangedCount,
-    failedCount,
-    details: results,
-  };
 }

@@ -1,6 +1,31 @@
 import { Request, Response, NextFunction } from 'express';
 import * as bdaService from './bda.service.js';
+import * as bdaMeetingsService from './bda.meetings.service.js';
 import { sendSuccess, sendError } from '../../utils/response.js';
+
+function handleControllerError(error: any, res: Response, next: NextFunction) {
+  if (error && error.status) {
+    sendError(res, error.message, error.status, error.errors || []);
+  } else {
+    next(error);
+  }
+}
+
+/**
+ * GET /api/bda/permissions
+ */
+export async function getPermissions(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const perms = await bdaService.getBdaPermissions(req.user!.userId, req.user!.role);
+    sendSuccess(res, perms, 'BDA permissions retrieved');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
 
 /**
  * GET /api/bda/summary
@@ -11,17 +36,10 @@ export async function getSummary(
   next: NextFunction
 ): Promise<void> {
   try {
-    const userId = req.user!.userId;
-    const userRole = req.user!.role;
-
-    const summary = await bdaService.getBdaSummary(userId, userRole);
+    const summary = await bdaService.getBdaSummary(req.user!.userId, req.user!.role);
     sendSuccess(res, summary, 'BDA summary statistics retrieved');
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
   }
 }
 
@@ -35,14 +53,10 @@ export async function searchProjects(
 ): Promise<void> {
   try {
     const query = req.query.query as string | undefined;
-    const projects = await bdaService.searchProjects(query);
+    const projects = await bdaService.searchProjects(req.user!.userId, req.user!.role, query);
     sendSuccess(res, projects, 'Projects retrieved');
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
   }
 }
 
@@ -55,15 +69,13 @@ export async function listCustomers(
   next: NextFunction
 ): Promise<void> {
   try {
-    const userId = req.user!.userId;
-    const userRole = req.user!.role;
-
-    const result = await bdaService.listCustomers(userId, userRole, {
+    const result = await bdaService.listCustomers(req.user!.userId, req.user!.role, {
       search: req.query.search as string,
       status: req.query.status as string,
       projectId: req.query.projectId as string,
       departmentId: req.query.departmentId as string,
       leadSource: req.query.leadSource as string,
+      assignedTo: req.query.assignedTo as string,
       startDate: req.query.startDate as string,
       endDate: req.query.endDate as string,
       page: req.query.page ? Number(req.query.page) : undefined,
@@ -74,11 +86,7 @@ export async function listCustomers(
 
     sendSuccess(res, result, 'Customer directory retrieved');
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
   }
 }
 
@@ -92,17 +100,35 @@ export async function getCustomer(
 ): Promise<void> {
   try {
     const { customerId } = req.params;
-    const userId = req.user!.userId;
-    const userRole = req.user!.role;
-
-    const customer = await bdaService.getCustomerById(customerId, userId, userRole);
+    const customer = await bdaService.getCustomerById(
+      customerId,
+      req.user!.userId,
+      req.user!.role
+    );
     sendSuccess(res, customer, 'Customer record retrieved');
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * GET /api/bda/customers/:customerId/assignment-history
+ */
+export async function getCustomerAssignmentHistory(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const { customerId } = req.params;
+    const history = await bdaService.getCustomerAssignmentHistory(
+      customerId,
+      req.user!.userId,
+      req.user!.role
+    );
+    sendSuccess(res, { history }, 'Assignment history retrieved');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
   }
 }
 
@@ -115,17 +141,14 @@ export async function createCustomer(
   next: NextFunction
 ): Promise<void> {
   try {
-    const userId = req.user!.userId;
-    const userRole = req.user!.role;
-
-    const customer = await bdaService.createCustomer(req.body, userId, userRole);
+    const customer = await bdaService.createCustomer(
+      req.body,
+      req.user!.userId,
+      req.user!.role
+    );
     sendSuccess(res, customer, 'Customer record created successfully', 201);
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
   }
 }
 
@@ -140,15 +163,37 @@ export async function updateCustomer(
   try {
     const { customerId } = req.params;
     const user = { id: req.user!.userId, role: req.user!.role };
-
     const updated = await bdaService.updateCustomer(customerId, req.body, user);
     sendSuccess(res, updated, 'Customer record updated successfully');
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * POST /api/bda/customers/:customerId/assign
+ */
+export async function assignCustomer(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const { customerId } = req.params;
+    const { assignedTo, notes } = req.body as {
+      assignedTo: string | null;
+      notes?: string | null;
+    };
+    const updated = await bdaService.assignCustomer(
+      customerId,
+      assignedTo ?? null,
+      notes ?? null,
+      req.user!.userId,
+      req.user!.role
+    );
+    sendSuccess(res, updated, 'Customer assignment updated successfully');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
   }
 }
 
@@ -163,15 +208,10 @@ export async function deleteCustomer(
   try {
     const { customerId } = req.params;
     const user = { id: req.user!.userId, role: req.user!.role };
-
     const result = await bdaService.deleteCustomer(customerId, user);
     sendSuccess(res, result, result.message);
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
   }
 }
 
@@ -216,25 +256,24 @@ export async function exportCustomers(
 
     res.send(Buffer.from(buffer));
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
   }
 }
 
 /**
- * POST /api/bda/import
+ * POST /api/bda/import/preview
  */
-export async function importCustomers(
+export async function previewExcelImport(
   req: Request,
   res: Response,
   next: NextFunction
 ): Promise<void> {
   try {
     const user = { id: req.user!.userId, role: req.user!.role };
-    const { fileBase64 } = req.body;
+    const { fileBase64, fileName } = req.body as {
+      fileBase64: string;
+      fileName?: string;
+    };
 
     if (!fileBase64 || typeof fileBase64 !== 'string') {
       sendError(res, 'Missing or invalid file content. Please upload a valid Excel file.', 400);
@@ -244,13 +283,166 @@ export async function importCustomers(
     const cleanBase64 = fileBase64.replace(/^data:.*?;base64,/, '');
     const buffer = Buffer.from(cleanBase64, 'base64');
 
-    const summary = await bdaService.importCustomersExcel(buffer, user);
-    sendSuccess(res, summary, 'Excel data processed and synchronized successfully');
+    const preview = await bdaService.previewExcelImport(
+      buffer,
+      fileName || 'customers.xlsx',
+      user
+    );
+    sendSuccess(res, preview, 'Excel preview generated successfully');
   } catch (error: any) {
-    if (error.status) {
-      sendError(res, error.message, error.status);
-    } else {
-      next(error);
-    }
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * POST /api/bda/import/confirm
+ */
+export async function confirmExcelImport(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const user = { id: req.user!.userId, role: req.user!.role };
+    const result = await bdaService.confirmExcelImport(req.body, user);
+    sendSuccess(
+      res,
+      result,
+      result.alreadyProcessed
+        ? 'This upload batch was already imported.'
+        : `Successfully imported ${result.importedCount} customer(s).`,
+      result.alreadyProcessed ? 200 : 201
+    );
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * GET /api/bda/config
+ */
+export async function getAssignmentConfig(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await bdaService.getBdaTeamAndConfig(req.user!.userId, req.user!.role);
+    sendSuccess(res, data, 'BDA team and assignment configuration retrieved');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * PUT /api/bda/config
+ */
+export async function updateAssignmentConfig(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await bdaService.updateBdaAssignmentConfig(
+      req.user!.userId,
+      req.user!.role,
+      req.body.entries
+    );
+    sendSuccess(res, data, 'BDA assignment rotation and upload permissions updated');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * GET /api/bda/batches
+ */
+export async function listUploadBatches(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const limit = req.query.limit ? Number(req.query.limit) : 20;
+    const batches = await bdaService.listUploadBatches(
+      req.user!.userId,
+      req.user!.role,
+      limit
+    );
+    sendSuccess(res, { batches }, 'Upload batch history retrieved');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+// ─── SHARED MEETING SCHEDULE HANDLERS ───
+
+/**
+ * GET /api/bda/meetings
+ */
+export async function listMeetings(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const result = await bdaMeetingsService.listMeetings(req.user!.userId, req.user!.role, {
+      search: req.query.search as string,
+      startDate: req.query.startDate as string,
+      endDate: req.query.endDate as string,
+      scheduleMode: req.query.scheduleMode as string,
+      page: req.query.page ? Number(req.query.page) : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+    });
+    sendSuccess(res, result, 'BDA meetings retrieved');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * POST /api/bda/meetings
+ */
+export async function createMeetings(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const result = await bdaMeetingsService.createMeetings(
+      req.user!.userId,
+      req.user!.role,
+      req.body
+    );
+    sendSuccess(
+      res,
+      result,
+      result.createdCount === 1
+        ? 'Meeting scheduled successfully'
+        : `${result.createdCount} meetings scheduled successfully`,
+      201
+    );
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * DELETE /api/bda/meetings/:meetingId
+ */
+export async function deleteMeeting(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const result = await bdaMeetingsService.deleteMeeting(
+      req.params.meetingId,
+      req.user!.userId,
+      req.user!.role
+    );
+    sendSuccess(res, result, result.message);
+  } catch (error: any) {
+    handleControllerError(error, res, next);
   }
 }

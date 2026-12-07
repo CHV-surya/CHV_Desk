@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Briefcase,
   Users,
-  ShieldCheck,
+  Calendar,
   RefreshCw,
   AlertCircle,
   CheckCircle2,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -13,6 +13,9 @@ import { api } from '../../lib/api';
 import type {
   BdaCustomer,
   BdaSummary,
+  BdaPermissions,
+  BdaConfigResponse,
+  BdaTeamMemberConfig,
   CreateCustomerPayload,
   UpdateCustomerPayload,
 } from '../../types/bda';
@@ -22,12 +25,27 @@ import { CustomerTable } from '../../components/bda/CustomerTable';
 import { CustomerFormModal } from '../../components/bda/CustomerFormModal';
 import { CustomerDetailsModal } from '../../components/bda/CustomerDetailsModal';
 import { BdaImportModal } from '../../components/bda/BdaImportModal';
+import { BdaAssignmentConfigModal } from '../../components/bda/BdaAssignmentConfigModal';
+import { MeetingScheduleTab } from '../../components/bda/MeetingScheduleTab';
 
 export const BdaWorkspacePage: React.FC = () => {
-  const { currentUser, isAdmin, isManager } = useAuth();
+  const { currentUser, isAdmin } = useAuth();
   const { refreshData: refreshDataContext } = useData();
 
-  // State
+  // Role & capability permissions fetched from backend
+  const [permissions, setPermissions] = useState<BdaPermissions | null>(null);
+  const [isLoadingPermissions, setIsLoadingPermissions] = useState(true);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+
+  // Two Main Tabs inside existing BDA Workspace
+  const [activeTab, setActiveTab] = useState<'enquiries' | 'meetings'>(
+    isAdmin ? 'meetings' : 'enquiries'
+  );
+
+  // Team members (for assignment dropdowns & manager filter)
+  const [teamMembers, setTeamMembers] = useState<BdaTeamMemberConfig[]>([]);
+
+  // Customer Enquiries State
   const [summary, setSummary] = useState<BdaSummary | null>(null);
   const [customers, setCustomers] = useState<BdaCustomer[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -41,6 +59,7 @@ export const BdaWorkspacePage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState('all');
   const [projectFilter, setProjectFilter] = useState('all');
   const [leadSourceFilter, setLeadSourceFilter] = useState('all');
+  const [assignedToFilter, setAssignedToFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [limit] = useState(20);
   const [pagination, setPagination] = useState({
@@ -55,16 +74,53 @@ export const BdaWorkspacePage: React.FC = () => {
   const [editingCustomer, setEditingCustomer] = useState<BdaCustomer | null>(null);
   const [viewingCustomer, setViewingCustomer] = useState<BdaCustomer | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
   const [deletingCustomer, setDeletingCustomer] = useState<BdaCustomer | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Toast / feedback message
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  const showToast = (type: 'success' | 'error', message: string) => {
+  const showToast = useCallback((type: 'success' | 'error', message: string) => {
     setToast({ type, message });
     setTimeout(() => setToast(null), 4000);
-  };
+  }, []);
+
+  // Load backend permissions
+  const fetchPermissions = useCallback(async () => {
+    setIsLoadingPermissions(true);
+    setPermissionError(null);
+    try {
+      const perms = await api.get<BdaPermissions>('/bda/permissions');
+      setPermissions(perms);
+      if (perms.isAdminMeetingOnly || !perms.canAccessEnquiries) {
+        setActiveTab('meetings');
+      }
+    } catch (err: any) {
+      setPermissionError(err?.message || 'Unable to verify BDA workspace permissions.');
+    } finally {
+      setIsLoadingPermissions(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchPermissions();
+  }, [fetchPermissions]);
+
+  // Fetch team members for assignment dropdowns (BDA members/managers only, NEVER for Admin)
+  const fetchTeamConfig = useCallback(async () => {
+    if (!permissions?.canAccessEnquiries) return;
+    try {
+      const cfg = await api.get<BdaConfigResponse>('/bda/config');
+      setTeamMembers(cfg.members || []);
+    } catch {
+      // Non-critical if user cannot load full team config
+    }
+  }, [permissions?.canAccessEnquiries]);
+
+  useEffect(() => {
+    fetchTeamConfig();
+  }, [fetchTeamConfig]);
 
   // Debounce search
   useEffect(() => {
@@ -78,10 +134,11 @@ export const BdaWorkspacePage: React.FC = () => {
   // Reset page when filters change
   useEffect(() => {
     setPage(1);
-  }, [statusFilter, projectFilter, leadSourceFilter]);
+  }, [statusFilter, projectFilter, leadSourceFilter, assignedToFilter]);
 
-  // Fetch summary
+  // Fetch summary (BDA members/managers only)
   const fetchSummary = useCallback(async () => {
+    if (!permissions?.canAccessEnquiries) return;
     try {
       setIsLoadingSummary(true);
       const data = await api.get<BdaSummary>('/bda/summary');
@@ -91,10 +148,11 @@ export const BdaWorkspacePage: React.FC = () => {
     } finally {
       setIsLoadingSummary(false);
     }
-  }, []);
+  }, [permissions?.canAccessEnquiries]);
 
-  // Fetch customers
+  // Fetch customers (BDA members/managers only)
   const fetchCustomers = useCallback(async () => {
+    if (!permissions?.canAccessEnquiries) return;
     try {
       setIsLoadingCustomers(true);
       const res = await api.get<{ items: BdaCustomer[]; pagination: any }>('/bda/customers', {
@@ -102,6 +160,7 @@ export const BdaWorkspacePage: React.FC = () => {
         status: statusFilter,
         projectId: projectFilter,
         leadSource: leadSourceFilter,
+        assignedTo: permissions.isBdaManager ? assignedToFilter : undefined,
         page,
         limit,
       });
@@ -116,15 +175,30 @@ export const BdaWorkspacePage: React.FC = () => {
     } finally {
       setIsLoadingCustomers(false);
     }
-  }, [debouncedSearch, statusFilter, projectFilter, leadSourceFilter, page, limit]);
+  }, [
+    permissions?.canAccessEnquiries,
+    permissions?.isBdaManager,
+    debouncedSearch,
+    statusFilter,
+    projectFilter,
+    leadSourceFilter,
+    assignedToFilter,
+    page,
+    limit,
+    showToast,
+  ]);
 
   useEffect(() => {
-    fetchSummary();
-  }, [fetchSummary]);
+    if (permissions?.canAccessEnquiries) {
+      fetchSummary();
+    }
+  }, [permissions?.canAccessEnquiries, fetchSummary]);
 
   useEffect(() => {
-    fetchCustomers();
-  }, [fetchCustomers]);
+    if (permissions?.canAccessEnquiries) {
+      fetchCustomers();
+    }
+  }, [permissions?.canAccessEnquiries, fetchCustomers]);
 
   // Checkbox selection handlers
   const handleToggleSelect = (id: string) => {
@@ -145,14 +219,18 @@ export const BdaWorkspacePage: React.FC = () => {
     }
   };
 
-  // Permission helpers
+  // Permission helpers matching backend rules
   const canEdit = (customer: BdaCustomer) => {
-    if (isAdmin || isManager) return true;
+    if (!permissions?.canAccessEnquiries) return false;
+    if (permissions.isBdaManager) return true;
+    if (customer.assignedTo) return customer.assignedTo === currentUser?.id;
     return customer.createdBy === currentUser?.id;
   };
 
   const canDelete = (customer: BdaCustomer) => {
-    if (isAdmin || isManager) return true;
+    if (!permissions?.canAccessEnquiries) return false;
+    if (permissions.isBdaManager) return true;
+    if (customer.assignedTo) return customer.assignedTo === currentUser?.id;
     return customer.createdBy === currentUser?.id;
   };
 
@@ -173,6 +251,15 @@ export const BdaWorkspacePage: React.FC = () => {
     fetchSummary();
     fetchCustomers();
     refreshDataContext();
+  };
+
+  const handleReassignCustomer = async (customerId: string, newAssigneeId: string | null) => {
+    const updated = await api.post<BdaCustomer>(`/bda/customers/${customerId}/assign`, {
+      assignedTo: newAssigneeId,
+    });
+    showToast('success', 'Customer assignment updated');
+    setViewingCustomer(updated);
+    fetchCustomers();
   };
 
   const handleDeleteConfirm = async () => {
@@ -197,7 +284,7 @@ export const BdaWorkspacePage: React.FC = () => {
     try {
       setIsExporting(true);
       await api.downloadBlob('/bda/export', 'BDA_Customers_All.xlsx');
-      showToast('success', 'Exported all customer records');
+      showToast('success', 'Exported customer records');
     } catch (err: any) {
       showToast('error', err.message || 'Export failed');
     } finally {
@@ -241,6 +328,29 @@ export const BdaWorkspacePage: React.FC = () => {
     }
   };
 
+  if (isLoadingPermissions) {
+    return (
+      <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-500">
+        <div className="w-7 h-7 border-2 border-[#2563EB] border-t-transparent rounded-full animate-spin" />
+        <span className="text-sm font-medium">Loading BDA Workspace...</span>
+      </div>
+    );
+  }
+
+  if (permissionError || !permissions) {
+    return (
+      <div className="p-6 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center gap-3">
+        <AlertCircle className="w-5 h-5 shrink-0 text-rose-600" />
+        <div>
+          <h2 className="font-bold text-sm">Access Restricted</h2>
+          <p className="text-xs mt-0.5">
+            {permissionError || 'You do not have permission to access the BDA workspace.'}
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Toast Notification */}
@@ -264,148 +374,231 @@ export const BdaWorkspacePage: React.FC = () => {
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-[#E2E8F0]">
         <div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0F172A] tracking-tight">
-              BDA Customer & Project Workspace
+              BDA Customer &amp; Project Workspace
             </h1>
-            <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs">
-              {pagination.totalCount} {pagination.totalCount === 1 ? 'Enquiry' : 'Enquiries'}
-            </span>
+            {permissions.canAccessEnquiries && activeTab === 'enquiries' && (
+              <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs">
+                {pagination.totalCount} {pagination.totalCount === 1 ? 'Enquiry' : 'Enquiries'}
+              </span>
+            )}
+            {permissions.isAdminMeetingOnly && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 border border-purple-200">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                Meeting Schedule Access
+              </span>
+            )}
           </div>
           <p className="text-sm sm:text-base text-[#64748B] font-medium mt-1">
-            Business Development CRM, customer enquiry management, cross-department project linking, and offline Excel synchronization
+            {permissions.isAdminMeetingOnly
+              ? 'Shared BDA department meeting schedule — view and create client meetings'
+              : 'Business Development CRM, customer enquiries, Excel lead assignment, and shared meeting schedule'}
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            fetchSummary();
-            fetchCustomers();
-          }}
-          disabled={isLoadingCustomers}
-          className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] shadow-2xs transition-colors shrink-0 disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCustomers ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
-        </button>
+        {permissions.canAccessEnquiries && activeTab === 'enquiries' && (
+          <button
+            type="button"
+            onClick={() => {
+              fetchSummary();
+              fetchCustomers();
+            }}
+            disabled={isLoadingCustomers}
+            className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-[#0F172A] shadow-2xs transition-colors shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCustomers ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        )}
       </div>
 
-      {/* Summary Metrics Cards */}
-      <BdaOverviewCards
-        summary={summary}
-        activeStatusFilter={statusFilter}
-        onSelectStatus={(st) => setStatusFilter(st)}
-        isLoading={isLoadingSummary}
-      />
+      {/* Main Workspace Tabs: Customer Enquiries & Meeting Schedule */}
+      <div className="flex items-center gap-2 border-b border-[#E2E8F0]">
+        {permissions.canAccessEnquiries && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('enquiries')}
+            className={`flex items-center gap-2 px-4 py-2.5 text-sm font-bold border-b-2 transition-all -mb-px ${
+              activeTab === 'enquiries'
+                ? 'border-[#2563EB] text-[#2563EB]'
+                : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Customer Enquiries</span>
+          </button>
+        )}
 
-      {/* Toolbar & Filters */}
-      <BdaExcelToolbar
-        search={search}
-        onSearchChange={setSearch}
-        statusFilter={statusFilter}
-        onStatusFilterChange={setStatusFilter}
-        projectFilter={projectFilter}
-        onProjectFilterChange={setProjectFilter}
-        leadSourceFilter={leadSourceFilter}
-        onLeadSourceFilterChange={setLeadSourceFilter}
-        selectedCount={selectedIds.length}
-        onExportAll={handleExportAll}
-        onExportFiltered={handleExportFiltered}
-        onExportSelected={handleExportSelected}
-        onOpenImport={() => setIsImportModalOpen(true)}
-        onOpenAddCustomer={() => setIsAddModalOpen(true)}
-        isExporting={isExporting}
-      />
+        {permissions.canAccessMeetings && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('meetings')}
+            className={`flex items-center gap-2 px-4 py-2.5 text-sm font-bold border-b-2 transition-all -mb-px ${
+              activeTab === 'meetings'
+                ? 'border-[#2563EB] text-[#2563EB]'
+                : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+            }`}
+          >
+            <Calendar className="w-4 h-4" />
+            <span>Meeting Schedule</span>
+          </button>
+        )}
+      </div>
 
-      {/* Customers Data Table */}
-      <CustomerTable
-        customers={customers}
-        selectedIds={selectedIds}
-        onToggleSelect={handleToggleSelect}
-        onToggleSelectAll={handleToggleSelectAll}
-        onViewCustomer={setViewingCustomer}
-        onEditCustomer={setEditingCustomer}
-        onDeleteCustomer={setDeletingCustomer}
-        onAddNew={() => setIsAddModalOpen(true)}
-        isLoading={isLoadingCustomers}
-        pagination={pagination}
-        onPageChange={setPage}
-        canEditCustomer={canEdit}
-        canDeleteCustomer={canDelete}
-      />
+      {/* TAB 1: CUSTOMER ENQUIRIES (BDA Employees & Managers Only) */}
+      {activeTab === 'enquiries' && permissions.canAccessEnquiries && (
+        <>
+          <BdaOverviewCards
+            summary={summary}
+            activeStatusFilter={statusFilter}
+            onSelectStatus={(st) => setStatusFilter(st)}
+            isLoading={isLoadingSummary}
+          />
 
-      {/* Modals */}
-      {/* Add Customer Modal */}
-      <CustomerFormModal
-        isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
-        onSubmit={handleCreateCustomer}
-        title="Register New Customer Enquiry"
-      />
+          <BdaExcelToolbar
+            search={search}
+            onSearchChange={setSearch}
+            statusFilter={statusFilter}
+            onStatusFilterChange={setStatusFilter}
+            projectFilter={projectFilter}
+            onProjectFilterChange={setProjectFilter}
+            leadSourceFilter={leadSourceFilter}
+            onLeadSourceFilterChange={setLeadSourceFilter}
+            assignedToFilter={assignedToFilter}
+            onAssignedToFilterChange={setAssignedToFilter}
+            teamMembers={teamMembers}
+            canUploadExcel={permissions.canUploadExcel}
+            canManageConfig={permissions.canManageConfig}
+            onOpenConfig={() => setIsConfigModalOpen(true)}
+            selectedCount={selectedIds.length}
+            onExportAll={handleExportAll}
+            onExportFiltered={handleExportFiltered}
+            onExportSelected={handleExportSelected}
+            onOpenImport={() => setIsImportModalOpen(true)}
+            onOpenAddCustomer={() => setIsAddModalOpen(true)}
+            isExporting={isExporting}
+          />
 
-      {/* Edit Customer Modal */}
-      <CustomerFormModal
-        isOpen={!!editingCustomer}
-        onClose={() => setEditingCustomer(null)}
-        onSubmit={handleUpdateCustomer}
-        initialData={editingCustomer}
-        title="Edit Customer Enquiry"
-      />
+          <CustomerTable
+            customers={customers}
+            selectedIds={selectedIds}
+            onToggleSelect={handleToggleSelect}
+            onToggleSelectAll={handleToggleSelectAll}
+            onViewCustomer={setViewingCustomer}
+            onEditCustomer={setEditingCustomer}
+            onDeleteCustomer={setDeletingCustomer}
+            onAddNew={() => setIsAddModalOpen(true)}
+            isLoading={isLoadingCustomers}
+            pagination={pagination}
+            onPageChange={setPage}
+            canEditCustomer={canEdit}
+            canDeleteCustomer={canDelete}
+            showAssigneeBadge={permissions.isBdaManager}
+          />
+        </>
+      )}
 
-      {/* View Customer Details Modal */}
-      <CustomerDetailsModal
-        isOpen={!!viewingCustomer}
-        onClose={() => setViewingCustomer(null)}
-        customer={viewingCustomer}
-        onEdit={(cust) => setEditingCustomer(cust)}
-        canEdit={viewingCustomer ? canEdit(viewingCustomer) : false}
-      />
+      {/* TAB 2: SHARED MEETING SCHEDULE (BDA Employees, Managers & Admin) */}
+      {activeTab === 'meetings' && permissions.canAccessMeetings && (
+        <MeetingScheduleTab
+          isAdminMeetingOnly={permissions.isAdminMeetingOnly}
+          isBdaManager={permissions.isBdaManager}
+          linkableCustomers={permissions.canAccessEnquiries ? customers : []}
+          onNotify={showToast}
+        />
+      )}
 
-      {/* Excel Import Modal */}
-      <BdaImportModal
-        isOpen={isImportModalOpen}
-        onClose={() => setIsImportModalOpen(false)}
-        onSuccess={() => {
-          fetchSummary();
-          fetchCustomers();
-        }}
-      />
+      {/* MODALS (BDA Customer Enquiries Only — Never mounted for Admin) */}
+      {permissions.canAccessEnquiries && (
+        <>
+          <CustomerFormModal
+            isOpen={isAddModalOpen}
+            onClose={() => setIsAddModalOpen(false)}
+            onSubmit={handleCreateCustomer}
+            title="Register New Customer Enquiry"
+            canAssign={permissions.canAssignCustomers}
+            teamMembers={teamMembers}
+          />
 
-      {/* Delete Confirmation Modal */}
-      {deletingCustomer && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl p-6 space-y-4">
-            <h3 className="text-base font-bold text-[#0F172A]">
-              Delete Customer Record?
-            </h3>
-            <p className="text-xs text-[#64748B] leading-relaxed">
-              Are you sure you want to permanently delete the enquiry record for{' '}
-              <strong className="text-[#0F172A]">
-                &ldquo;{deletingCustomer.customerName}&rdquo;
-              </strong>
-              ? This action cannot be undone.
-            </p>
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setDeletingCustomer(null)}
-                disabled={isDeleting}
-                className="px-3.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-slate-100 rounded-lg"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleDeleteConfirm}
-                disabled={isDeleting}
-                className="px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-xs disabled:opacity-50"
-              >
-                {isDeleting ? 'Deleting...' : 'Confirm Delete'}
-              </button>
+          <CustomerFormModal
+            isOpen={!!editingCustomer}
+            onClose={() => setEditingCustomer(null)}
+            onSubmit={handleUpdateCustomer}
+            initialData={editingCustomer}
+            title="Edit Customer Enquiry"
+            canAssign={permissions.isBdaManager}
+            teamMembers={teamMembers}
+          />
+
+          <CustomerDetailsModal
+            isOpen={!!viewingCustomer}
+            onClose={() => setViewingCustomer(null)}
+            customer={viewingCustomer}
+            onEdit={(cust) => setEditingCustomer(cust)}
+            canEdit={viewingCustomer ? canEdit(viewingCustomer) : false}
+            canReassign={permissions.isBdaManager}
+            teamMembers={teamMembers}
+            onReassign={handleReassignCustomer}
+          />
+
+          {permissions.canUploadExcel && (
+            <BdaImportModal
+              isOpen={isImportModalOpen}
+              onClose={() => setIsImportModalOpen(false)}
+              onSuccess={() => {
+                fetchSummary();
+                fetchCustomers();
+              }}
+            />
+          )}
+
+          {permissions.canManageConfig && (
+            <BdaAssignmentConfigModal
+              isOpen={isConfigModalOpen}
+              onClose={() => setIsConfigModalOpen(false)}
+              onConfigUpdated={() => {
+                fetchPermissions();
+                fetchTeamConfig();
+              }}
+            />
+          )}
+
+          {deletingCustomer && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs">
+              <div className="w-full max-w-md bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl p-6 space-y-4">
+                <h3 className="text-base font-bold text-[#0F172A]">
+                  Delete Customer Record?
+                </h3>
+                <p className="text-xs text-[#64748B] leading-relaxed">
+                  Are you sure you want to permanently delete the enquiry record for{' '}
+                  <strong className="text-[#0F172A]">
+                    &ldquo;{deletingCustomer.customerName}&rdquo;
+                  </strong>
+                  ? This action cannot be undone.
+                </p>
+                <div className="flex items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setDeletingCustomer(null)}
+                    disabled={isDeleting}
+                    className="px-3.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-slate-100 rounded-lg"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteConfirm}
+                    disabled={isDeleting}
+                    className="px-4 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-xs disabled:opacity-50"
+                  >
+                    {isDeleting ? 'Deleting...' : 'Confirm Delete'}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+          )}
+        </>
       )}
     </div>
   );

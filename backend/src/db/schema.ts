@@ -197,6 +197,34 @@ export const schedulerTasks = pgTable(
   ]
 );
 
+// 9a. BDA Upload Batches Table (Tracks Excel upload metadata, deduplication & idempotency)
+export const bdaUploadBatches = pgTable(
+  'bda_upload_batches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    uploadedBy: uuid('uploaded_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    fileName: varchar('file_name', { length: 255 }).notNull(),
+    fileHash: varchar('file_hash', { length: 64 }).notNull(),
+    idempotencyKey: varchar('idempotency_key', { length: 120 }),
+    totalRows: integer('total_rows').default(0).notNull(),
+    importedCount: integer('imported_count').default(0).notNull(),
+    exactDuplicateCount: integer('exact_duplicate_count').default(0).notNull(),
+    potentialMatchCount: integer('potential_match_count').default(0).notNull(),
+    invalidCount: integer('invalid_count').default(0).notNull(),
+    updatedCount: integer('updated_count').default(0).notNull(),
+    distributionSummary: text('distribution_summary'), // JSON string of per-employee assignment counts
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('bda_upload_batches_idempotency_key_unique_idx').on(table.idempotencyKey),
+    index('bda_upload_batches_uploaded_by_idx').on(table.uploadedBy),
+    index('bda_upload_batches_file_hash_idx').on(table.fileHash),
+    index('bda_upload_batches_created_at_idx').on(table.createdAt),
+  ]
+);
+
 // 9. BDA Customers Table (Business Development Associate Customer & Enquiry Management)
 export const bdaCustomers = pgTable(
   'bda_customers',
@@ -215,6 +243,11 @@ export const bdaCustomers = pgTable(
     followUpStatus: varchar('follow_up_status', { length: 50 }).default('New').notNull(),
     remarks: text('remarks'),
     nextFollowUpDate: date('next_follow_up_date'), // YYYY-MM-DD
+    assignedTo: uuid('assigned_to').references(() => users.id, { onDelete: 'set null' }),
+    normalizedPhone: varchar('normalized_phone', { length: 30 }),
+    normalizedName: varchar('normalized_name', { length: 255 }),
+    uploadBatchId: uuid('upload_batch_id').references(() => bdaUploadBatches.id, { onDelete: 'set null' }),
+    sourceType: varchar('source_type', { length: 30 }).default('manual').notNull(), // 'manual' | 'excel_import'
     createdBy: uuid('created_by')
       .notNull()
       .references(() => users.id, { onDelete: 'restrict' }),
@@ -230,6 +263,89 @@ export const bdaCustomers = pgTable(
     index('bda_customers_status_idx').on(table.followUpStatus),
     index('bda_customers_enquiry_date_idx').on(table.enquiryDate),
     index('bda_customers_created_by_idx').on(table.createdBy),
+    index('bda_customers_assigned_to_idx').on(table.assignedTo),
+    index('bda_customers_normalized_phone_idx').on(table.normalizedPhone),
+    index('bda_customers_normalized_name_idx').on(table.normalizedName),
+    index('bda_customers_upload_batch_idx').on(table.uploadBatchId),
+  ]
+);
+
+// 9b. BDA Assignment & Upload Permission Config (Per BDA member)
+export const bdaAssignmentConfigs = pgTable(
+  'bda_assignment_configs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    isInRotation: boolean('is_in_rotation').default(false).notNull(),
+    rotationOrder: integer('rotation_order').default(999).notNull(),
+    canUploadExcel: boolean('can_upload_excel').default(false).notNull(),
+    updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('bda_assignment_configs_user_id_unique_idx').on(table.userId),
+    index('bda_assignment_configs_rotation_idx').on(table.isInRotation, table.rotationOrder),
+  ]
+);
+
+// 9c. BDA Assignment History (Audit trail of initial assignments & reassignments)
+export const bdaAssignmentHistory = pgTable(
+  'bda_assignment_history',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => bdaCustomers.id, { onDelete: 'cascade' }),
+    previousAssigneeId: uuid('previous_assignee_id').references(() => users.id, { onDelete: 'set null' }),
+    newAssigneeId: uuid('new_assignee_id').references(() => users.id, { onDelete: 'set null' }),
+    assignedBy: uuid('assigned_by').references(() => users.id, { onDelete: 'set null' }),
+    assignmentType: varchar('assignment_type', { length: 30 }).notNull(), // 'round_robin' | 'manual' | 'reassignment'
+    uploadBatchId: uuid('upload_batch_id').references(() => bdaUploadBatches.id, { onDelete: 'set null' }),
+    notes: text('notes'),
+    assignedAt: timestamp('assigned_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('bda_assignment_history_customer_idx').on(table.customerId),
+    index('bda_assignment_history_new_assignee_idx').on(table.newAssigneeId),
+    index('bda_assignment_history_assigned_at_idx').on(table.assignedAt),
+  ]
+);
+
+// 9d. BDA Shared Meeting Schedule (Individual meeting records across One-time, Multiple Dates, Recurring)
+export const bdaMeetings = pgTable(
+  'bda_meetings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    customerId: uuid('customer_id').references(() => bdaCustomers.id, { onDelete: 'set null' }),
+    clientName: varchar('client_name', { length: 255 }).notNull(),
+    clientPhone: varchar('client_phone', { length: 50 }).notNull(),
+    normalizedClientPhone: varchar('normalized_client_phone', { length: 30 }).notNull(),
+    meetingTitle: varchar('meeting_title', { length: 255 }).notNull(),
+    normalizedTitle: varchar('normalized_title', { length: 255 }).notNull(),
+    meetingDate: date('meeting_date').notNull(), // YYYY-MM-DD (Asia/Kolkata)
+    meetingTime: varchar('meeting_time', { length: 10 }).notNull(), // HH:MM (24h Asia/Kolkata)
+    notes: text('notes'),
+    scheduleMode: varchar('schedule_mode', { length: 30 }).default('one_time').notNull(), // 'one_time' | 'multiple_dates' | 'recurring'
+    seriesId: uuid('series_id'),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('bda_meetings_dedupe_unique_idx').on(
+      table.meetingDate,
+      table.meetingTime,
+      table.normalizedClientPhone,
+      table.normalizedTitle
+    ),
+    index('bda_meetings_date_idx').on(table.meetingDate),
+    index('bda_meetings_created_by_idx').on(table.createdBy),
+    index('bda_meetings_customer_id_idx').on(table.customerId),
+    index('bda_meetings_series_id_idx').on(table.seriesId),
   ]
 );
 
@@ -525,6 +641,18 @@ export type NewSchedulerTask = InferInsertModel<typeof schedulerTasks>;
 
 export type BdaCustomer = InferSelectModel<typeof bdaCustomers>;
 export type NewBdaCustomer = InferInsertModel<typeof bdaCustomers>;
+
+export type BdaUploadBatch = InferSelectModel<typeof bdaUploadBatches>;
+export type NewBdaUploadBatch = InferInsertModel<typeof bdaUploadBatches>;
+
+export type BdaAssignmentConfig = InferSelectModel<typeof bdaAssignmentConfigs>;
+export type NewBdaAssignmentConfig = InferInsertModel<typeof bdaAssignmentConfigs>;
+
+export type BdaAssignmentHistoryRecord = InferSelectModel<typeof bdaAssignmentHistory>;
+export type NewBdaAssignmentHistoryRecord = InferInsertModel<typeof bdaAssignmentHistory>;
+
+export type BdaMeeting = InferSelectModel<typeof bdaMeetings>;
+export type NewBdaMeeting = InferInsertModel<typeof bdaMeetings>;
 
 export type ChatRoom = InferSelectModel<typeof chatRooms>;
 export type NewChatRoom = InferInsertModel<typeof chatRooms>;

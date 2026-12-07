@@ -37,6 +37,18 @@ export async function decideLeaveRequest(
   return updated;
 }
 
+export async function deleteLeaveRequest(id: string): Promise<{ deletedId: string }> {
+  const result = await api.delete<{ deletedId: string }>(`/leaves/${id}`);
+  emitLeavesUpdated();
+  return result;
+}
+
+export async function clearAllLeaveRequests(): Promise<{ deletedCount: number }> {
+  const result = await api.delete<{ deletedCount: number }>('/leaves');
+  emitLeavesUpdated();
+  return result;
+}
+
 export function formatLeaveDateRange(startDate: string, endDate: string): string {
   if (!startDate) return '';
   if (!endDate || startDate === endDate) return startDate;

@@ -44,5 +44,7 @@ router.get('/my', controller.getMyLeaves);
 // Admin-only management & approval endpoints
 router.get('/', requireAdmin, controller.getAllLeaves);
 router.patch('/:id/decision', requireAdmin, validateBody(decisionSchema), controller.decideLeave);
+router.delete('/', requireAdmin, controller.clearAllLeaves);
+router.delete('/:id', requireAdmin, controller.deleteLeave);
 
 export default router;

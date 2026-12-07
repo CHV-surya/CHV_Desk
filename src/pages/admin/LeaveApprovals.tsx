@@ -9,11 +9,13 @@ import {
   Check,
   X,
   ClipboardList,
+  Trash2,
 } from 'lucide-react';
 import { LeaveRequest, LeaveStatus } from '../../types';
 import {
   fetchAllLeaves,
   decideLeaveRequest,
+  deleteLeaveRequest,
   getLeaveDayCount,
   formatLeaveTimestampIST,
   LEAVES_UPDATED_EVENT,
@@ -36,6 +38,7 @@ export const LeaveApprovals: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('all');
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const loadLeaves = useCallback(async (showSpinner = false) => {
@@ -94,6 +97,29 @@ export const LeaveApprovals: React.FC = () => {
         message: err?.message || 'Unable to process leave decision.',
       });
       loadLeaves(false);
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleDeleteRow = async (req: LeaveRequest) => {
+    if (processingId) return;
+    setProcessingId(req.id);
+    setFeedback(null);
+
+    try {
+      await deleteLeaveRequest(req.id);
+      setLeaves((prev) => prev.filter((item) => item.id !== req.id));
+      setConfirmDeleteId(null);
+      setFeedback({
+        type: 'success',
+        message: `Deleted leave request for ${req.employeeName}.`,
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err?.message || 'Unable to delete leave request.',
+      });
     } finally {
       setProcessingId(null);
     }
@@ -355,34 +381,67 @@ export const LeaveApprovals: React.FC = () => {
 
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                        {isPending ? (
-                          <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex items-center justify-end gap-2">
+                          {isPending ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={Boolean(processingId)}
+                                onClick={() => handleDecision(req.id, 'approved')}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                {isRowProcessing ? '...' : 'Approve'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(processingId)}
+                                onClick={() => handleDecision(req.id, 'rejected')}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors disabled:opacity-50"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                {isRowProcessing ? '...' : 'Reject'}
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-xs font-mono text-slate-400">
+                              {req.decisionAt
+                                ? `Decided ${formatLeaveTimestampIST(req.decisionAt)}`
+                                : 'Processed'}
+                            </span>
+                          )}
+
+                          {confirmDeleteId === req.id ? (
+                            <div className="inline-flex items-center gap-1 ml-1">
+                              <button
+                                type="button"
+                                disabled={Boolean(processingId)}
+                                onClick={() => handleDeleteRow(req)}
+                                className="px-2 py-1 rounded-lg text-[11px] font-bold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50"
+                              >
+                                {isRowProcessing ? '...' : 'Delete'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(processingId)}
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
                               disabled={Boolean(processingId)}
-                              onClick={() => handleDecision(req.id, 'approved')}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors disabled:opacity-50"
+                              onClick={() => setConfirmDeleteId(req.id)}
+                              title="Delete leave request"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors disabled:opacity-50"
                             >
-                              <Check className="w-3.5 h-3.5" />
-                              {isRowProcessing ? '...' : 'Approve'}
+                              <Trash2 className="w-4 h-4" />
                             </button>
-                            <button
-                              type="button"
-                              disabled={Boolean(processingId)}
-                              onClick={() => handleDecision(req.id, 'rejected')}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white shadow-sm transition-colors disabled:opacity-50"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                              {isRowProcessing ? '...' : 'Reject'}
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-xs font-mono text-slate-400">
-                            {req.decisionAt
-                              ? `Decided ${formatLeaveTimestampIST(req.decisionAt)}`
-                              : 'Processed'}
-                          </span>
-                        )}
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );

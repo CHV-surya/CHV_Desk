@@ -326,3 +326,28 @@ export async function decideLeaveRequest(
     decisionAt: updated.decisionAt ? updated.decisionAt.toISOString() : null,
   };
 }
+
+export async function deleteLeaveRequestById(leaveId: string): Promise<{ deletedId: string }> {
+  if (!UUID_REGEX.test(leaveId)) {
+    throw { status: 400, message: 'Invalid leave request ID.' };
+  }
+
+  const deleted = await db
+    .delete(leaveRequests)
+    .where(eq(leaveRequests.id, leaveId))
+    .returning({ id: leaveRequests.id });
+
+  if (deleted.length === 0) {
+    throw { status: 404, message: 'Leave request not found.' };
+  }
+
+  return { deletedId: deleted[0].id };
+}
+
+export async function clearAllLeaveRequests(): Promise<{ deletedCount: number }> {
+  const deleted = await db
+    .delete(leaveRequests)
+    .returning({ id: leaveRequests.id });
+
+  return { deletedCount: deleted.length };
+}

@@ -75,3 +75,39 @@ export async function decideLeave(req: Request, res: Response, next: NextFunctio
     }
   }
 }
+
+export async function deleteLeave(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const result = await leaveService.deleteLeaveRequestById(req.params.id);
+    sendSuccess(res, result, 'Leave request deleted permanently');
+  } catch (error: any) {
+    if (error.status) {
+      sendError(res, error.message, error.status);
+    } else {
+      next(error);
+    }
+  }
+}
+
+export async function clearAllLeaves(
+  _req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const result = await leaveService.clearAllLeaveRequests();
+    sendSuccess(
+      res,
+      result,
+      result.deletedCount === 0
+        ? 'Leave database is already empty.'
+        : `Cleared ${result.deletedCount} leave request record(s) permanently.`
+    );
+  } catch (error: any) {
+    if (error.status) {
+      sendError(res, error.message, error.status);
+    } else {
+      next(error);
+    }
+  }
+}

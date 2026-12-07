@@ -17,6 +17,7 @@ import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
 import { Modal } from '../../components/common/Modal';
 import { ChatManagementSection } from '../../components/admin/ChatManagementSection';
+import { LeaveManagementSection } from '../../components/admin/LeaveManagementSection';
 import { api } from '../../lib/api';
 
 export const Settings: React.FC = () => {
@@ -215,6 +216,9 @@ export const Settings: React.FC = () => {
 
       {/* 2. Chat Management & Retention Section */}
       <ChatManagementSection />
+
+      {/* 3. Leave Data Management Section */}
+      <LeaveManagementSection />
 
       {/* 3. Admin Profile & Password Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

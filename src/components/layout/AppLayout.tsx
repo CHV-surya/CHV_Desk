@@ -4,6 +4,7 @@ import { AdminSidebar } from './AdminSidebar';
 import { ManagerSidebar } from './ManagerSidebar';
 import { EmployeeSidebar } from './EmployeeSidebar';
 import { TopNavbar } from './TopNavbar';
+import { FloatingChatWidget } from '../chat/FloatingChatWidget';
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -31,6 +32,9 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           {children}
         </main>
       </div>
+
+      {/* Floating Department Chat Widget across all authenticated pages */}
+      <FloatingChatWidget />
     </div>
   );
 };

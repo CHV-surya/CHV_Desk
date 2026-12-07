@@ -3,6 +3,7 @@ import { env } from './config/env.js';
 import { checkDatabaseConnection } from './db/index.js';
 import cron from 'node-cron';
 import { runRetentionCleanup } from './modules/retention/retention.service.js';
+import { runChatAutoRetentionCleanup } from './modules/chat/chat.service.js';
 
 const app = createApp();
 
@@ -29,6 +30,19 @@ const server = app.listen(env.PORT, async () => {
         console.log('✅ Local retention cleanup completed:', result.message);
       } catch (err) {
         console.error('❌ Local retention cleanup error:', err);
+      }
+    }, {
+      timezone: 'Asia/Kolkata',
+    });
+
+    // Daily chat retention job (00:15 IST) for local standalone runtime
+    cron.schedule('15 0 * * *', async () => {
+      console.log('⏰ Running local dev chat auto-retention cleanup...');
+      try {
+        const result = await runChatAutoRetentionCleanup();
+        console.log('✅ Local chat auto-retention check:', result.skipped ? result.reason : result.message);
+      } catch (err) {
+        console.error('❌ Local chat auto-retention error:', err);
       }
     }, {
       timezone: 'Asia/Kolkata',

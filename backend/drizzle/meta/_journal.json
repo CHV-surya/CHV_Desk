@@ -50,6 +50,13 @@
       "when": 1794641891124,
       "tag": "0006_bored_the_anarchist",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796635677993,
+      "tag": "0007_same_wild_child",
+      "breakpoints": true
     }
   ]
 }

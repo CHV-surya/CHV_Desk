@@ -1,6 +1,7 @@
 import { db } from '../../db/index.js';
 import { departments, userDepartments, projects, dailyActivities } from '../../db/schema.js';
 import { eq, and, sql, desc, inArray } from 'drizzle-orm';
+import { ensureDepartmentChatRoom } from '../chat/chat.service.js';
 
 export async function listDepartments(userId?: string, isAdmin: boolean = false) {
   // If admin, return all departments
@@ -144,6 +145,9 @@ export async function createDepartment(data: {
       isActive: true,
     })
     .returning();
+
+  // Automatically provision the department's group chat room
+  await ensureDepartmentChatRoom(newDept.id);
 
   return getDepartmentById(newDept.id);
 }

@@ -16,6 +16,7 @@ import { useData } from '../../context/DataContext';
 import { Button } from '../../components/common/Button';
 import { Badge } from '../../components/common/Badge';
 import { Modal } from '../../components/common/Modal';
+import { ChatManagementSection } from '../../components/admin/ChatManagementSection';
 import { api } from '../../lib/api';
 
 export const Settings: React.FC = () => {
@@ -212,7 +213,10 @@ export const Settings: React.FC = () => {
         </div>
       </div>
 
-      {/* 2. Admin Profile & Password Cards */}
+      {/* 2. Chat Management & Retention Section */}
+      <ChatManagementSection />
+
+      {/* 3. Admin Profile & Password Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         {/* Profile Card */}
         <div className="glass-card rounded-2xl p-6">

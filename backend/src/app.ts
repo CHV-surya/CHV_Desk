@@ -19,6 +19,8 @@ import cronRoutes from './modules/cron/cron.routes.js';
 import digitalMarketingRoutes from './modules/digital-marketing/digital-marketing.routes.js';
 import schedulerRoutes from './modules/scheduler/scheduler.routes.js';
 import bdaRoutes from './modules/bda/bda.routes.js';
+import chatRoutes from './modules/chat/chat.routes.js';
+import chatAdminRoutes from './modules/chat/chat-admin.routes.js';
 
 export function createApp(): Express {
   const app = express();
@@ -75,6 +77,8 @@ export function createApp(): Express {
   app.use('/api/digital-marketing', digitalMarketingRoutes);
   app.use('/api/scheduler', schedulerRoutes);
   app.use('/api/bda', bdaRoutes);
+  app.use('/api/chat', chatRoutes);
+  app.use('/api/admin/chat', chatAdminRoutes);
   app.use('/api/admin/retention', retentionRoutes);
   app.use('/api/cron', cronRoutes);
 

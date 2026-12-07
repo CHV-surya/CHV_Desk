@@ -1,9 +1,28 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { runRetentionCleanup } from '../retention/retention.service.js';
+import { runChatAutoRetentionCleanup } from '../chat/chat.service.js';
 import { env } from '../../config/env.js';
 import { sendSuccess, sendError } from '../../utils/response.js';
 
 const router = Router();
+
+function verifyCronAuthorization(req: Request): boolean {
+  const authHeader = req.headers['authorization'];
+  const cronSecretHeader = req.headers['x-cron-secret'];
+  const querySecret = (req.query['key'] || req.query['secret']) as string | undefined;
+
+  const expectedSecret = env.CRON_SECRET || process.env.CRON_SECRET;
+
+  if (expectedSecret) {
+    return (
+      authHeader === `Bearer ${expectedSecret}` ||
+      cronSecretHeader === expectedSecret ||
+      querySecret === expectedSecret
+    );
+  }
+
+  return !env.isProduction;
+}
 
 /**
  * Protected GET endpoint for Vercel Cron Jobs.
@@ -79,6 +98,36 @@ router.get('/retention', async (req: Request, res: Response, next: NextFunction)
       executedAtUTC: new Date().toISOString(),
       ...result,
     }, result.message || 'Monthly retention cleanup executed successfully');
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Protected GET endpoint for Vercel Cron: Automatic Department Chat Message Cleanup.
+ *
+ * Uses global chat_settings (auto_delete_enabled, retention_days: 1 | 2 | 7)
+ * evaluated in Asia/Kolkata timezone. Affects chat_messages only.
+ */
+router.get('/chat-retention', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    if (!verifyCronAuthorization(req)) {
+      sendError(res, 'Unauthorized: Missing or invalid CRON_SECRET token', 401);
+      return;
+    }
+
+    const result = await runChatAutoRetentionCleanup();
+
+    sendSuccess(
+      res,
+      {
+        executedAtUTC: new Date().toISOString(),
+        ...result,
+      },
+      result.skipped
+        ? result.reason || 'Chat auto-retention skipped (disabled)'
+        : result.message || 'Chat auto-retention cleanup executed successfully'
+    );
   } catch (error) {
     next(error);
   }

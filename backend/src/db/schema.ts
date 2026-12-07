@@ -233,6 +233,95 @@ export const bdaCustomers = pgTable(
   ]
 );
 
+// 10. Chat Rooms Table (One active group chat per department)
+export const chatRooms = pgTable(
+  'chat_rooms',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    departmentId: uuid('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+  },
+  (table) => [
+    uniqueIndex('chat_rooms_department_id_unique_idx').on(table.departmentId),
+  ]
+);
+
+// 11. Chat Messages Table
+export const chatMessages = pgTable(
+  'chat_messages',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roomId: uuid('room_id')
+      .notNull()
+      .references(() => chatRooms.id, { onDelete: 'cascade' }),
+    senderId: uuid('sender_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    message: text('message').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('chat_messages_room_created_idx').on(table.roomId, table.createdAt),
+    index('chat_messages_sender_id_idx').on(table.senderId),
+    index('chat_messages_created_at_idx').on(table.createdAt),
+  ]
+);
+
+// 12. Chat Read States Table (Per-user per-room last read cursor)
+export const chatReadStates = pgTable(
+  'chat_read_states',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    roomId: uuid('room_id')
+      .notNull()
+      .references(() => chatRooms.id, { onDelete: 'cascade' }),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('chat_read_states_user_room_unique_idx').on(table.userId, table.roomId),
+  ]
+);
+
+// 13. Chat Settings Table (Single global Admin-controlled configuration)
+export const chatSettings = pgTable('chat_settings', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  autoDeleteEnabled: boolean('auto_delete_enabled').default(false).notNull(),
+  retentionDays: integer('retention_days').default(7).notNull(),
+  updatedBy: uuid('updated_by').references(() => users.id, { onDelete: 'set null' }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+// 14. Chat Deletion Audits Table (Records Admin bulk deletions without message content)
+export const chatDeletionAudits = pgTable(
+  'chat_deletion_audits',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    adminUserId: uuid('admin_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    roomId: uuid('room_id')
+      .notNull()
+      .references(() => chatRooms.id, { onDelete: 'cascade' }),
+    startDate: date('start_date').notNull(),
+    endDate: date('end_date').notNull(),
+    deletedMessageCount: integer('deleted_message_count').notNull(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('chat_deletion_audits_room_idx').on(table.roomId),
+    index('chat_deletion_audits_deleted_at_idx').on(table.deletedAt),
+  ]
+);
+
 // Drizzle Relations
 export const usersRelations = relations(users, ({ many }) => ({
   userDepartments: many(userDepartments),
@@ -242,12 +331,19 @@ export const usersRelations = relations(users, ({ many }) => ({
   schedulerTasks: many(schedulerTasks),
   createdBdaCustomers: many(bdaCustomers, { relationName: 'bdaCustomerCreator' }),
   updatedBdaCustomers: many(bdaCustomers, { relationName: 'bdaCustomerUpdater' }),
+  chatMessages: many(chatMessages),
+  chatReadStates: many(chatReadStates),
+  chatDeletionAudits: many(chatDeletionAudits),
 }));
 
-export const departmentsRelations = relations(departments, ({ many }) => ({
+export const departmentsRelations = relations(departments, ({ one, many }) => ({
   userDepartments: many(userDepartments),
   projects: many(projects),
   activities: many(dailyActivities),
+  chatRoom: one(chatRooms, {
+    fields: [departments.id],
+    references: [chatRooms.departmentId],
+  }),
 }));
 
 export const userDepartmentsRelations = relations(userDepartments, ({ one }) => ({
@@ -349,6 +445,56 @@ export const bdaCustomersRelations = relations(bdaCustomers, ({ one }) => ({
   }),
 }));
 
+export const chatRoomsRelations = relations(chatRooms, ({ one, many }) => ({
+  department: one(departments, {
+    fields: [chatRooms.departmentId],
+    references: [departments.id],
+  }),
+  messages: many(chatMessages),
+  readStates: many(chatReadStates),
+  deletionAudits: many(chatDeletionAudits),
+}));
+
+export const chatMessagesRelations = relations(chatMessages, ({ one }) => ({
+  room: one(chatRooms, {
+    fields: [chatMessages.roomId],
+    references: [chatRooms.id],
+  }),
+  sender: one(users, {
+    fields: [chatMessages.senderId],
+    references: [users.id],
+  }),
+}));
+
+export const chatReadStatesRelations = relations(chatReadStates, ({ one }) => ({
+  user: one(users, {
+    fields: [chatReadStates.userId],
+    references: [users.id],
+  }),
+  room: one(chatRooms, {
+    fields: [chatReadStates.roomId],
+    references: [chatRooms.id],
+  }),
+}));
+
+export const chatSettingsRelations = relations(chatSettings, ({ one }) => ({
+  updater: one(users, {
+    fields: [chatSettings.updatedBy],
+    references: [users.id],
+  }),
+}));
+
+export const chatDeletionAuditsRelations = relations(chatDeletionAudits, ({ one }) => ({
+  adminUser: one(users, {
+    fields: [chatDeletionAudits.adminUserId],
+    references: [users.id],
+  }),
+  room: one(chatRooms, {
+    fields: [chatDeletionAudits.roomId],
+    references: [chatRooms.id],
+  }),
+}));
+
 // Types
 export type User = InferSelectModel<typeof users>;
 export type NewUser = InferInsertModel<typeof users>;
@@ -379,5 +525,20 @@ export type NewSchedulerTask = InferInsertModel<typeof schedulerTasks>;
 
 export type BdaCustomer = InferSelectModel<typeof bdaCustomers>;
 export type NewBdaCustomer = InferInsertModel<typeof bdaCustomers>;
+
+export type ChatRoom = InferSelectModel<typeof chatRooms>;
+export type NewChatRoom = InferInsertModel<typeof chatRooms>;
+
+export type ChatMessage = InferSelectModel<typeof chatMessages>;
+export type NewChatMessage = InferInsertModel<typeof chatMessages>;
+
+export type ChatReadState = InferSelectModel<typeof chatReadStates>;
+export type NewChatReadState = InferInsertModel<typeof chatReadStates>;
+
+export type ChatSetting = InferSelectModel<typeof chatSettings>;
+export type NewChatSetting = InferInsertModel<typeof chatSettings>;
+
+export type ChatDeletionAudit = InferSelectModel<typeof chatDeletionAudits>;
+export type NewChatDeletionAudit = InferInsertModel<typeof chatDeletionAudits>;
 
 

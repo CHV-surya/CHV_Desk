@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Menu,
   Bell,
@@ -7,8 +7,8 @@ import {
   ChevronDown,
   LogOut,
   User,
-  Building2,
   CheckCircle2,
+  XCircle,
   Settings,
   Check,
   LogIn,
@@ -17,10 +17,12 @@ import {
   X,
   Search,
   Calendar,
+  CalendarOff,
   BellOff,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
+import { formatLeaveDateRange, formatRelativeTime } from '../../lib/leaves';
 import { Badge } from '../common/Badge';
 import { Modal } from '../common/Modal';
 import { Avatar } from '../common/Avatar';
@@ -37,8 +39,10 @@ interface NotificationItem {
   message: string;
   time: string;
   isRead: boolean;
-  type: 'join' | 'end' | 'notes' | 'project';
+  type: 'join' | 'end' | 'notes' | 'project' | 'leave-pending' | 'leave-approved' | 'leave-rejected';
   deptName?: string;
+  targetPath?: string;
+  isLeaveNotification?: boolean;
 }
 
 const INITIAL_NOTIFICATIONS: NotificationItem[] = [
@@ -84,8 +88,14 @@ const NOTIFICATIONS_STORAGE_KEY = 'worktrack_notifications_list';
 
 export const TopNavbar: React.FC<TopNavbarProps> = ({ onToggleSidebar }) => {
   const navigate = useNavigate();
+  const location = useLocation();
   const { currentUser, logout, activeDepartmentId, setActiveDepartmentId, isAdmin } = useAuth();
-  const { departments, getEmployeeTodayActivity } = useData();
+  const {
+    departments,
+    getEmployeeTodayActivity,
+    leaveNotificationRecords,
+    refreshLeaveNotifications,
+  } = useData();
 
   // Dropdown visibility states
   const [showDeptDropdown, setShowDeptDropdown] = useState<boolean>(false);
@@ -127,7 +137,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onToggleSidebar }) => {
     return () => clearInterval(interval);
   }, []);
 
-  // Notifications State
+  // Notifications State (existing activity notifications + live leave notifications from DataContext's 30s polling)
   const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
     try {
       const saved = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
@@ -137,24 +147,154 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onToggleSidebar }) => {
     }
   });
 
+  // Per-user read/dismissed leave notification IDs persisted in localStorage
+  const [leaveNotifStateByUser, setLeaveNotifStateByUser] = useState<{
+    userId: string | null;
+    readIds: string[];
+    dismissedIds: string[];
+  }>(() => ({ userId: null, readIds: [], dismissedIds: [] }));
+
+  const currentUserId = currentUser?.id ?? null;
+  const leaveReadStorageKey = currentUserId
+    ? `worktrack_leave_notif_read_${currentUserId}`
+    : null;
+  const leaveDismissedStorageKey = currentUserId
+    ? `worktrack_leave_notif_dismissed_${currentUserId}`
+    : null;
+
+  const { readLeaveNotifIds, dismissedLeaveNotifIds } = useMemo(() => {
+    if (!currentUserId || !leaveReadStorageKey || !leaveDismissedStorageKey) {
+      return { readLeaveNotifIds: [] as string[], dismissedLeaveNotifIds: [] as string[] };
+    }
+    if (leaveNotifStateByUser.userId === currentUserId) {
+      return {
+        readLeaveNotifIds: leaveNotifStateByUser.readIds,
+        dismissedLeaveNotifIds: leaveNotifStateByUser.dismissedIds,
+      };
+    }
+    let readIds: string[] = [];
+    let dismissedIds: string[] = [];
+    try {
+      const savedRead = localStorage.getItem(leaveReadStorageKey);
+      readIds = savedRead ? JSON.parse(savedRead) : [];
+    } catch {
+      readIds = [];
+    }
+    try {
+      const savedDismissed = localStorage.getItem(leaveDismissedStorageKey);
+      dismissedIds = savedDismissed ? JSON.parse(savedDismissed) : [];
+    } catch {
+      dismissedIds = [];
+    }
+    return { readLeaveNotifIds: readIds, dismissedLeaveNotifIds: dismissedIds };
+  }, [currentUserId, leaveReadStorageKey, leaveDismissedStorageKey, leaveNotifStateByUser]);
+
+  // Refresh leave notifications whenever the user navigates to another page or dashboard section
+  const prevPathRef = useRef<string>(location.pathname);
+  useEffect(() => {
+    if (prevPathRef.current !== location.pathname) {
+      prevPathRef.current = location.pathname;
+      refreshLeaveNotifications();
+    }
+  }, [location.pathname, refreshLeaveNotifications]);
+
+  const leaveNotifications = useMemo<NotificationItem[]>(() => {
+    if (!currentUser) return [];
+
+    if (currentUser.role === 'admin') {
+      return leaveNotificationRecords
+        .filter((req) => req.status === 'pending')
+        .map((req) => ({
+          id: `leave-req:${req.id}:${req.createdAt}`,
+          title: `New Leave Request: ${req.employeeName}`,
+          message: `${formatLeaveDateRange(req.startDate, req.endDate)} — ${req.note}`,
+          time: formatRelativeTime(req.createdAt),
+          isRead: false,
+          type: 'leave-pending' as const,
+          deptName: req.departmentName,
+          targetPath: '/admin/leaves',
+          isLeaveNotification: true,
+        }));
+    }
+
+    const targetPath = currentUser.role === 'manager' ? '/manager/leave' : '/employee/leave';
+    return leaveNotificationRecords
+      .filter((req) => req.status === 'approved' || req.status === 'rejected')
+      .map((req) => ({
+        id: `leave-dec:${req.id}:${req.status}:${req.decisionAt || req.createdAt}`,
+        title: req.status === 'approved' ? 'Leave Request Approved' : 'Leave Request Rejected',
+        message: `Your leave (${formatLeaveDateRange(req.startDate, req.endDate)}) was ${req.status} by Admin.`,
+        time: formatRelativeTime(req.decisionAt || req.createdAt),
+        isRead: false,
+        type: req.status === 'approved' ? ('leave-approved' as const) : ('leave-rejected' as const),
+        targetPath,
+        isLeaveNotification: true,
+      }));
+  }, [currentUser, leaveNotificationRecords]);
+
   useEffect(() => {
     localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(notifications));
   }, [notifications]);
 
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
+  const activeLeaveNotifications = leaveNotifications
+    .filter((n) => !dismissedLeaveNotifIds.includes(n.id))
+    .map((n) => ({
+      ...n,
+      isRead: readLeaveNotifIds.includes(n.id),
+    }));
+
+  const combinedNotifications: NotificationItem[] = [
+    ...activeLeaveNotifications,
+    ...notifications,
+  ];
+
+  const unreadCount = combinedNotifications.filter((n) => !n.isRead).length;
+
+  const markLeaveIdsRead = (ids: string[]) => {
+    if (!currentUserId || !leaveReadStorageKey || ids.length === 0) return;
+    const nextRead = Array.from(new Set([...readLeaveNotifIds, ...ids]));
+    localStorage.setItem(leaveReadStorageKey, JSON.stringify(nextRead));
+    setLeaveNotifStateByUser({
+      userId: currentUserId,
+      readIds: nextRead,
+      dismissedIds: dismissedLeaveNotifIds,
+    });
+  };
 
   const handleMarkAllAsRead = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    markLeaveIdsRead(activeLeaveNotifications.map((n) => n.id));
   };
 
-  const handleMarkAsRead = (id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
-    );
+  const handleNotificationClick = (notif: NotificationItem) => {
+    if (notif.isLeaveNotification) {
+      markLeaveIdsRead([notif.id]);
+    } else {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, isRead: true } : n))
+      );
+    }
+
+    if (notif.targetPath) {
+      setShowNotificationDropdown(false);
+      navigate(notif.targetPath);
+    }
   };
 
   const handleClearNotifications = () => {
     setNotifications([]);
+    if (currentUserId && leaveReadStorageKey && leaveDismissedStorageKey && activeLeaveNotifications.length > 0) {
+      const ids = activeLeaveNotifications.map((n) => n.id);
+      const nextRead = Array.from(new Set([...readLeaveNotifIds, ...ids]));
+      const nextDismissed = Array.from(new Set([...dismissedLeaveNotifIds, ...ids]));
+      localStorage.setItem(leaveReadStorageKey, JSON.stringify(nextRead));
+      localStorage.setItem(leaveDismissedStorageKey, JSON.stringify(nextDismissed));
+      setLeaveNotifStateByUser({
+        userId: currentUserId,
+        readIds: nextRead,
+        dismissedIds: nextDismissed,
+      });
+    }
   };
 
   // Keyboard shortcut listener (Cmd+K / Ctrl+K)
@@ -462,15 +602,21 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onToggleSidebar }) => {
               </div>
 
               <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
-                {notifications.length === 0 ? (
+                {combinedNotifications.length === 0 ? (
                   <div className="py-8 text-center text-slate-400">
                     <BellOff className="w-8 h-8 mx-auto text-slate-300 mb-2" />
                     <p className="text-sm font-medium">No recent notifications</p>
                   </div>
                 ) : (
-                  notifications.map((notif) => {
+                  combinedNotifications.map((notif) => {
                     const getIcon = () => {
                       switch (notif.type) {
+                        case 'leave-pending':
+                          return <CalendarOff className="w-4 h-4 text-amber-600" />;
+                        case 'leave-approved':
+                          return <CheckCircle2 className="w-4 h-4 text-emerald-600" />;
+                        case 'leave-rejected':
+                          return <XCircle className="w-4 h-4 text-rose-600" />;
                         case 'join':
                           return <LogIn className="w-4 h-4 text-blue-600" />;
                         case 'end':
@@ -487,14 +633,14 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onToggleSidebar }) => {
                     return (
                       <div
                         key={notif.id}
-                        onClick={() => handleMarkAsRead(notif.id)}
+                        onClick={() => handleNotificationClick(notif)}
                         className={`p-3.5 rounded-xl flex items-start gap-3 transition-colors cursor-pointer my-1 ${
                           !notif.isRead
                             ? 'bg-blue-50/40 hover:bg-blue-50/80 border border-blue-100/60'
                             : 'hover:bg-slate-50'
                         }`}
                       >
-                        <div className="w-8 h-8 rounded-lg bg-white border border-slate-200/70 shadow-2xs flex items-center justify-center flex-shrink-0 mt-0.5">
+                        <div className="w-8 h-8 rounded-lg bg-white border border-slate-200/70 shadow-sm flex items-center justify-center flex-shrink-0 mt-0.5">
                           {getIcon()}
                         </div>
 
@@ -504,7 +650,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onToggleSidebar }) => {
                               {notif.title}
                             </p>
                             {!notif.isRead && (
-                              <span className="w-2 h-2 rounded-full bg-blue-600 flex-shrink-0 shadow-xs" />
+                              <span className="w-2 h-2 rounded-full bg-blue-600 flex-shrink-0" />
                             )}
                           </div>
                           <p className="text-xs text-slate-600 mt-1 leading-snug">
@@ -525,7 +671,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({ onToggleSidebar }) => {
                 )}
               </div>
 
-              {notifications.length > 0 && (
+              {combinedNotifications.length > 0 && (
                 <div className="p-2.5 border-t border-slate-100 bg-slate-50/60 rounded-b-xl flex items-center justify-between px-4">
                   <span className="text-xs text-slate-400 font-medium">Live Activity Stream</span>
                   <button

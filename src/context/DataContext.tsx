@@ -1,6 +1,15 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { Department, Employee, Project, DailyActivity, ActivityStatus, CapturedLocation } from '../types';
+import {
+  Department,
+  Employee,
+  Project,
+  DailyActivity,
+  ActivityStatus,
+  CapturedLocation,
+  LeaveRequest,
+} from '../types';
 import { api, ApiError } from '../lib/api';
+import { LEAVES_UPDATED_EVENT } from '../lib/leaves';
 import { useAuth } from './AuthContext';
 import { getFormattedDate } from '../lib/date';
 
@@ -9,8 +18,10 @@ interface DataContextType {
   employees: Employee[];
   projects: Project[];
   activities: DailyActivity[];
+  leaveNotificationRecords: LeaveRequest[];
   isLoading: boolean;
   refreshData: () => Promise<void>;
+  refreshLeaveNotifications: () => Promise<void>;
 
   // Department operations
   addDepartment: (dept: {
@@ -73,7 +84,33 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activities, setActivities] = useState<DailyActivity[]>([]);
+  const [leaveNotificationRecords, setLeaveNotificationRecords] = useState<LeaveRequest[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const fetchLeavesForCurrentUser = useCallback(async () => {
+    if (!currentUser) return [];
+    try {
+      if (currentUser.role === 'admin') {
+        const pending = await api.get<LeaveRequest[]>('/leaves?status=pending');
+        return pending || [];
+      }
+      const myLeaves = await api.get<LeaveRequest[]>('/leaves/my');
+      return myLeaves || [];
+    } catch {
+      return null;
+    }
+  }, [currentUser]);
+
+  const refreshLeaveNotifications = useCallback(async () => {
+    if (!currentUser) {
+      setLeaveNotificationRecords([]);
+      return;
+    }
+    const latest = await fetchLeavesForCurrentUser();
+    if (latest !== null) {
+      setLeaveNotificationRecords(latest);
+    }
+  }, [currentUser, fetchLeavesForCurrentUser]);
 
   // Fetch all primary dataset from real Express REST backend
   const refreshData = useCallback(async () => {
@@ -82,6 +119,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setEmployees([]);
       setProjects([]);
       setActivities([]);
+      setLeaveNotificationRecords([]);
       setIsLoading(false);
       return;
     }
@@ -89,11 +127,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       setIsLoading(true);
 
-      // Concurrent fetch of core modules
+      // Concurrent fetch of core modules + role-scoped leave notification records
       const fetches: Promise<any>[] = [
         api.get<Department[]>('/departments'),
         api.get<Project[]>('/projects'),
         api.get<DailyActivity[]>('/activities'),
+        fetchLeavesForCurrentUser(),
       ];
 
       // Admin and Manager have access to employees list (manager scoped by backend)
@@ -101,11 +140,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         fetches.push(api.get<Employee[]>('/employees'));
       }
 
-      const [deptsData, projectsData, activitiesData, employeesData] = await Promise.all(fetches);
+      const [deptsData, projectsData, activitiesData, leavesData, employeesData] =
+        await Promise.all(fetches);
 
       setDepartments(deptsData || []);
       setProjects(projectsData || []);
       setActivities(activitiesData || []);
+      if (leavesData !== null) {
+        setLeaveNotificationRecords(leavesData);
+      }
 
       if (employeesData) {
         setEmployees(employeesData);
@@ -118,11 +161,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setIsLoading(false);
     }
-  }, [currentUser]);
+  }, [currentUser, fetchLeavesForCurrentUser]);
 
   useEffect(() => {
     refreshData();
   }, [refreshData]);
+
+  // Immediate refresh when a leave request is submitted or decided in the current session
+  useEffect(() => {
+    if (!currentUser) return;
+    const handleLeavesUpdated = () => {
+      refreshLeaveNotifications();
+    };
+    window.addEventListener(LEAVES_UPDATED_EVENT, handleLeavesUpdated);
+    return () => window.removeEventListener(LEAVES_UPDATED_EVENT, handleLeavesUpdated);
+  }, [currentUser, refreshLeaveNotifications]);
 
   // Auto-polling: refresh data every 30 seconds for live updates
   useEffect(() => {
@@ -418,8 +471,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         employees,
         projects,
         activities,
+        leaveNotificationRecords,
         isLoading,
         refreshData,
+        refreshLeaveNotifications,
         addDepartment,
         updateDepartment,
         toggleDepartmentStatus,

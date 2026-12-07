@@ -13,6 +13,7 @@ import {
   TrendingUp,
   Building2,
   Check,
+  CalendarOff,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -67,7 +68,10 @@ export const ManagerSidebar: React.FC<ManagerSidebarProps> = ({ isOpen, onClose 
     },
     {
       group: 'PERSONAL',
-      items: [{ name: 'My Work & Shift', path: '/employee/activity', icon: Briefcase }],
+      items: [
+        { name: 'My Work & Shift', path: '/employee/activity', icon: Briefcase },
+        { name: 'Leave', path: '/manager/leave', icon: CalendarOff },
+      ],
     },
   ];
 

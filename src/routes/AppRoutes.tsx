@@ -19,6 +19,7 @@ import { Settings } from '../pages/admin/Settings';
 import { AdminScheduler } from '../pages/admin/AdminScheduler';
 import { TaxInvoice } from '../pages/admin/TaxInvoice';
 import { Quotation } from '../pages/admin/Quotation';
+import { LeaveApprovals } from '../pages/admin/LeaveApprovals';
 
 // Manager Pages
 import { ManagerDashboard } from '../pages/manager/ManagerDashboard';
@@ -32,6 +33,7 @@ import { DepartmentDashboard } from '../pages/employee/DepartmentDashboard';
 import { MyProjects } from '../pages/employee/MyProjects';
 import { DailyActivityTrackerPage } from '../pages/employee/DailyActivityTrackerPage';
 import { MyRecords } from '../pages/employee/MyRecords';
+import { LeavePage } from '../pages/employee/LeavePage';
 
 // Digital Marketing Dedicated Module
 import { DigitalMarketingWorkspacePage } from '../pages/digital-marketing/DigitalMarketingWorkspacePage';
@@ -162,6 +164,14 @@ export const AppRoutes: React.FC = () => {
         }
       />
       <Route
+        path="/admin/leaves"
+        element={
+          <AdminRoute>
+            <LeaveApprovals />
+          </AdminRoute>
+        }
+      />
+      <Route
         path="/admin/retention"
         element={
           <AdminRoute>
@@ -283,6 +293,14 @@ export const AppRoutes: React.FC = () => {
           </ManagerRoute>
         }
       />
+      <Route
+        path="/manager/leave"
+        element={
+          <ManagerRoute>
+            <LeavePage />
+          </ManagerRoute>
+        }
+      />
 
       {/* Employee Protected Routes */}
       <Route
@@ -330,6 +348,14 @@ export const AppRoutes: React.FC = () => {
         element={
           <EmployeeRoute>
             <MyRecords />
+          </EmployeeRoute>
+        }
+      />
+      <Route
+        path="/employee/leave"
+        element={
+          <EmployeeRoute>
+            <LeavePage />
           </EmployeeRoute>
         }
       />

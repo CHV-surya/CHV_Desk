@@ -6,6 +6,7 @@ import {
   Users,
   FolderKanban,
   CalendarCheck,
+  CalendarCheck2,
   Clock,
   Settings,
   History,
@@ -19,6 +20,7 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useData } from '../../context/DataContext';
 import { Avatar } from '../common/Avatar';
 import chvappsLogo from '../../assets/chvapps-logo.png';
 
@@ -29,6 +31,11 @@ interface AdminSidebarProps {
 
 export const AdminSidebar: React.FC<AdminSidebarProps> = ({ isOpen, onClose }) => {
   const { logout, currentUser } = useAuth();
+  const { leaveNotificationRecords } = useData();
+  const pendingLeaveCount =
+    currentUser?.role === 'admin'
+      ? leaveNotificationRecords.filter((r) => r.status === 'pending').length
+      : 0;
 
   const navGroups = [
     {
@@ -37,6 +44,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({ isOpen, onClose }) =
         { name: 'Dashboard', path: '/admin', icon: LayoutDashboard },
         { name: 'Daily Activities', path: '/admin/daily-activities', icon: Clock },
         { name: 'Attendance', path: '/admin/attendance', icon: CalendarCheck },
+        { name: 'Leave Approvals', path: '/admin/leaves', icon: CalendarCheck2, badge: pendingLeaveCount },
         { name: 'My Work', path: '/employee/activity', icon: Briefcase },
       ],
     },
@@ -132,17 +140,30 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({ isOpen, onClose }) =
                   >
                     {({ isActive }) => (
                       <>
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
                           <Icon
                             className={`w-5 h-5 flex-shrink-0 transition-colors ${
                               isActive ? 'text-white' : 'text-slate-400 group-hover:text-blue-300'
                             }`}
                           />
-                          <span>{item.name}</span>
+                          <span className="truncate">{item.name}</span>
                         </div>
-                        {isActive && (
-                          <ChevronRight className="w-4 h-4 text-blue-200 opacity-90" />
-                        )}
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          {'badge' in item && typeof item.badge === 'number' && item.badge > 0 && (
+                            <span
+                              className={`px-1.5 py-0.5 text-[11px] font-mono font-bold rounded-full ${
+                                isActive
+                                  ? 'bg-white/25 text-white'
+                                  : 'bg-amber-400/20 text-amber-300 border border-amber-400/30'
+                              }`}
+                            >
+                              {item.badge}
+                            </span>
+                          )}
+                          {isActive && (
+                            <ChevronRight className="w-4 h-4 text-blue-200 opacity-90" />
+                          )}
+                        </div>
                       </>
                     )}
                   </NavLink>

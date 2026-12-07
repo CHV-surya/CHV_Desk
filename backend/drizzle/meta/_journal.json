@@ -71,6 +71,13 @@
       "when": 1796643589726,
       "tag": "0009_clammy_havok",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796645239294,
+      "tag": "0010_bizarre_randall_flagg",
+      "breakpoints": true
     }
   ]
 }

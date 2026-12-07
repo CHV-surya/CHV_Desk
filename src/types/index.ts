@@ -208,3 +208,22 @@ export interface EmployeeMonthlyActivityData {
   records: EmployeeMonthlyActivityRecord[];
 }
 
+// Leave Management Types
+export type LeaveStatus = 'pending' | 'approved' | 'rejected';
+
+export interface LeaveRequest {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  employeeUsername: string;
+  employeeRole: UserRole;
+  departmentNames: string[];
+  departmentName: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  note: string;
+  status: LeaveStatus;
+  createdAt: string;
+  decisionAt: string | null;
+}
+

@@ -12,6 +12,7 @@ import {
   ChevronRight,
   TrendingUp,
   Briefcase,
+  CalendarOff,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -46,6 +47,7 @@ export const EmployeeSidebar: React.FC<EmployeeSidebarProps> = ({ isOpen, onClos
       ? [{ name: 'BDA Workspace', path: '/employee/bda', icon: Briefcase }]
       : []),
     { name: 'My Records', path: '/employee/records', icon: FileSpreadsheet },
+    { name: 'Leave', path: '/employee/leave', icon: CalendarOff },
   ];
 
   return (

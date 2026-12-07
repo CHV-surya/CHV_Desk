@@ -22,6 +22,7 @@ export const activityStatusEnum = pgEnum('activity_status', [
   'working',
   'completed',
 ]);
+export const leaveStatusEnum = pgEnum('leave_status', ['pending', 'approved', 'rejected']);
 
 // 1. Users Table
 export const users = pgTable('users', {
@@ -618,6 +619,35 @@ export const chatDeletionAuditsRelations = relations(chatDeletionAudits, ({ one 
   }),
 }));
 
+// 19. Leave Requests Table
+export const leaveRequests = pgTable(
+  'leave_requests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    startDate: date('start_date').notNull(), // YYYY-MM-DD
+    endDate: date('end_date').notNull(), // YYYY-MM-DD
+    note: text('note').notNull(),
+    status: leaveStatusEnum('status').default('pending').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    decisionAt: timestamp('decision_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('leave_requests_employee_idx').on(table.employeeId),
+    index('leave_requests_status_idx').on(table.status),
+    index('leave_requests_dates_idx').on(table.startDate, table.endDate),
+  ]
+);
+
+export const leaveRequestsRelations = relations(leaveRequests, ({ one }) => ({
+  employee: one(users, {
+    fields: [leaveRequests.employeeId],
+    references: [users.id],
+  }),
+}));
+
 // Types
 export type User = InferSelectModel<typeof users>;
 export type NewUser = InferInsertModel<typeof users>;
@@ -669,6 +699,9 @@ export type NewChatMessage = InferInsertModel<typeof chatMessages>;
 
 export type ChatReadState = InferSelectModel<typeof chatReadStates>;
 export type NewChatReadState = InferInsertModel<typeof chatReadStates>;
+
+export type LeaveRequest = InferSelectModel<typeof leaveRequests>;
+export type NewLeaveRequest = InferInsertModel<typeof leaveRequests>;
 
 export type ChatSetting = InferSelectModel<typeof chatSettings>;
 export type NewChatSetting = InferInsertModel<typeof chatSettings>;

@@ -5,22 +5,32 @@ import {
   UserX,
   Activity,
   CheckCircle2,
+  MapPin,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
 import { getFormattedDate } from '../../data/mockData';
+import { getDisplayLocationLabel } from '../../lib/geolocation';
 import { StatCard } from '../../components/dashboard/StatCard';
 import { Badge } from '../../components/common/Badge';
 import { Avatar } from '../../components/common/Avatar';
 import { SearchInput } from '../../components/common/SearchInput';
 import { DateFilter } from '../../components/common/DateFilter';
+import {
+  LocationDetailModal,
+  LocationDetailRecord,
+} from '../../components/activity/LocationDetailModal';
 
 export const Attendance: React.FC = () => {
+  const { currentUser } = useAuth();
   const { employees, departments, activities } = useData();
+  const isAdmin = currentUser?.role === 'admin';
 
   const [searchQuery, setSearchQuery] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [selectedDate, setSelectedDate] = useState<string>(getFormattedDate());
+  const [selectedLocation, setSelectedLocation] = useState<LocationDetailRecord | null>(null);
 
   const staffEmployees = employees.filter((e) => e.role !== 'admin');
 
@@ -44,6 +54,12 @@ export const Attendance: React.FC = () => {
       workingHours: empActivity?.workingHours || null,
       status,
       notes: empActivity?.notes || '',
+      latitude: empActivity?.latitude ?? null,
+      longitude: empActivity?.longitude ?? null,
+      locationAccuracy: empActivity?.locationAccuracy ?? null,
+      locationCapturedAt: empActivity?.locationCapturedAt ?? null,
+      locationLabel: empActivity?.locationLabel ?? null,
+      locationAddress: empActivity?.locationAddress ?? null,
     };
   });
 
@@ -176,18 +192,25 @@ export const Attendance: React.FC = () => {
                 <th className="py-3.5 px-3.5 font-bold">Join Time</th>
                 <th className="py-3.5 px-3.5 font-bold">Latest End</th>
                 <th className="py-3.5 px-3.5 font-bold">Working Hours</th>
+                {isAdmin && <th className="py-3.5 px-3.5 font-bold">Location</th>}
                 <th className="py-3.5 px-5 font-bold">Daily Notes Summary</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100/90">
               {filteredAttendance.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400 text-sm">
+                  <td colSpan={isAdmin ? 8 : 7} className="py-12 text-center text-slate-400 text-sm">
                     No attendance records for the selected date and filters.
                   </td>
                 </tr>
               ) : (
-                filteredAttendance.map((item) => (
+                filteredAttendance.map((item) => {
+                  const locationLabel = getDisplayLocationLabel(item);
+                  const hasLocation =
+                    typeof item.latitude === 'number' &&
+                    typeof item.longitude === 'number';
+
+                  return (
                   <tr key={item.employee.id} className="hover:bg-blue-50/30 transition-colors">
                     {/* Employee */}
                     <td className="py-3.5 px-5">
@@ -238,6 +261,40 @@ export const Attendance: React.FC = () => {
                       {item.workingHours || (item.joinTime ? <span className="text-blue-600 font-medium font-sans">Active...</span> : '—')}
                     </td>
 
+                    {/* Location (Admin only) */}
+                    {isAdmin && (
+                      <td className="py-3.5 px-3.5">
+                        {hasLocation && locationLabel ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedLocation({
+                                employeeName: item.employee.fullName,
+                                departmentLabel: item.departments.join(', ') || 'Assigned Unit',
+                                date: selectedDate,
+                                joinTime: item.joinTime,
+                                latitude: item.latitude,
+                                longitude: item.longitude,
+                                locationAccuracy: item.locationAccuracy,
+                                locationCapturedAt: item.locationCapturedAt,
+                                locationLabel: item.locationLabel,
+                                locationAddress: item.locationAddress,
+                              })
+                            }
+                            title={`View Location: ${item.locationAddress || locationLabel}`}
+                            className="inline-flex items-center gap-1.5 max-w-[190px] px-2.5 py-1 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50/70 hover:bg-blue-100 border border-blue-200/80 transition-colors text-left"
+                          >
+                            <MapPin className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
+                            <span className="truncate">{locationLabel}</span>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-400 italic font-medium">
+                            Not recorded
+                          </span>
+                        )}
+                      </td>
+                    )}
+
                     {/* Daily Notes Summary */}
                     <td className="py-3.5 px-5 text-xs sm:text-[13px] text-slate-600 max-w-xs truncate font-medium">
                       {item.notes ? (
@@ -249,12 +306,21 @@ export const Attendance: React.FC = () => {
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {isAdmin && (
+        <LocationDetailModal
+          record={selectedLocation}
+          isOpen={Boolean(selectedLocation)}
+          onClose={() => setSelectedLocation(null)}
+        />
+      )}
     </div>
   );
 };

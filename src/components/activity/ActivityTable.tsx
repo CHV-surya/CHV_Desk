@@ -1,19 +1,26 @@
 import React, { useState } from 'react';
-import { Eye, Calendar } from 'lucide-react';
+import { MapPin } from 'lucide-react';
 import { DailyActivity } from '../../types';
+import { getDisplayLocationLabel } from '../../lib/geolocation';
 import { Badge } from '../common/Badge';
 import { ActivityDetailModal } from './ActivityDetailModal';
+import { LocationDetailModal, LocationDetailRecord } from './LocationDetailModal';
 
 interface ActivityTableProps {
   activities: DailyActivity[];
   showEmployeeName?: boolean;
+  showLocation?: boolean;
 }
 
 export const ActivityTable: React.FC<ActivityTableProps> = ({
   activities,
   showEmployeeName = true,
+  showLocation = false,
 }) => {
   const [selectedActivity, setSelectedActivity] = useState<DailyActivity | null>(null);
+  const [selectedLocation, setSelectedLocation] = useState<LocationDetailRecord | null>(null);
+
+  const totalCols = 8 + (showEmployeeName ? 1 : 0) + (showLocation ? 1 : 0);
 
   return (
     <div className="glass-card rounded-2xl overflow-hidden">
@@ -28,6 +35,7 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
               <th className="py-3.5 px-3.5 font-bold">End Time</th>
               <th className="py-3.5 px-3.5 font-bold">Duration</th>
               <th className="py-3.5 px-3.5 font-bold">Status</th>
+              {showLocation && <th className="py-3.5 px-3.5 font-bold">Location</th>}
               <th className="py-3.5 px-4 font-bold">Notes Summary</th>
               <th className="py-3.5 px-4 text-right font-bold">Action</th>
             </tr>
@@ -36,14 +44,20 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
             {activities.length === 0 ? (
               <tr>
                 <td
-                  colSpan={showEmployeeName ? 9 : 8}
+                  colSpan={totalCols}
                   className="py-12 text-center text-slate-400 text-sm"
                 >
                   No daily activity records found.
                 </td>
               </tr>
             ) : (
-              activities.map((act) => (
+              activities.map((act) => {
+                const locationLabel = getDisplayLocationLabel(act);
+                const hasLocation =
+                  typeof act.latitude === 'number' &&
+                  typeof act.longitude === 'number';
+
+                return (
                 <tr key={act.id} className="hover:bg-blue-50/30 transition-colors">
                   {/* Date */}
                   <td className="py-3.5 px-4 font-mono text-xs sm:text-[13px] text-slate-700 font-medium">
@@ -54,7 +68,7 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
                   {showEmployeeName && (
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-7 h-7 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-xs border border-slate-200 flex-shrink-0 shadow-2xs">
+                        <div className="w-7 h-7 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center font-bold text-xs border border-slate-200 flex-shrink-0 shadow-sm">
                           {act.employeeName.charAt(0)}
                         </div>
                         <span className="font-bold text-slate-900 text-sm sm:text-[15px] truncate">
@@ -66,7 +80,7 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
 
                   {/* Department */}
                   <td className="py-3.5 px-3.5">
-                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-2xs">
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-200 text-slate-700 shadow-sm">
                       {act.departmentName}
                     </span>
                   </td>
@@ -91,6 +105,40 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
                     <Badge status={act.status} dot size="md" />
                   </td>
 
+                  {/* Location (Admin only) */}
+                  {showLocation && (
+                    <td className="py-3.5 px-3.5">
+                      {hasLocation && locationLabel ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedLocation({
+                              employeeName: act.employeeName,
+                              departmentLabel: act.departmentName,
+                              date: act.date,
+                              joinTime: act.joinTime,
+                              latitude: act.latitude,
+                              longitude: act.longitude,
+                              locationAccuracy: act.locationAccuracy,
+                              locationCapturedAt: act.locationCapturedAt,
+                              locationLabel: act.locationLabel,
+                              locationAddress: act.locationAddress,
+                            })
+                          }
+                          title={`View Location: ${act.locationAddress || locationLabel}`}
+                          className="inline-flex items-center gap-1.5 max-w-[180px] px-2.5 py-1 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50/70 hover:bg-blue-100 border border-blue-200/80 transition-colors text-left"
+                        >
+                          <MapPin className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
+                          <span className="truncate">{locationLabel}</span>
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-400 italic font-medium">
+                          Not recorded
+                        </span>
+                      )}
+                    </td>
+                  )}
+
                   {/* Notes Preview */}
                   <td className="py-3.5 px-4 text-xs sm:text-[13px] text-slate-600 max-w-xs truncate font-medium">
                     {act.notes ? (
@@ -104,13 +152,14 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
                   <td className="py-3.5 px-4 text-right">
                     <button
                       onClick={() => setSelectedActivity(act)}
-                      className="px-3 py-1.5 text-xs sm:text-[13px] font-bold text-slate-700 hover:text-blue-600 hover:bg-blue-50/80 rounded-xl border border-slate-200 hover:border-blue-200 transition-all shadow-2xs"
+                      className="px-3 py-1.5 text-xs sm:text-[13px] font-bold text-slate-700 hover:text-blue-600 hover:bg-blue-50/80 rounded-xl border border-slate-200 hover:border-blue-200 transition-all shadow-sm"
                     >
                       View
                     </button>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
         </table>
@@ -120,7 +169,16 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
         activity={selectedActivity}
         isOpen={!!selectedActivity}
         onClose={() => setSelectedActivity(null)}
+        showLocation={showLocation}
       />
+
+      {showLocation && (
+        <LocationDetailModal
+          record={selectedLocation}
+          isOpen={Boolean(selectedLocation)}
+          onClose={() => setSelectedLocation(null)}
+        />
+      )}
     </div>
   );
 };

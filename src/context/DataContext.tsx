@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { Department, Employee, Project, DailyActivity, ActivityStatus } from '../types';
+import { Department, Employee, Project, DailyActivity, ActivityStatus, CapturedLocation } from '../types';
 import { api, ApiError } from '../lib/api';
 import { useAuth } from './AuthContext';
 import { getFormattedDate } from '../lib/date';
@@ -51,7 +51,11 @@ interface DataContextType {
   deleteProject: (id: string) => Promise<void>;
 
   // Daily Activity operations
-  joinToday: (employeeId?: string, departmentId?: string) => Promise<{ success: boolean; message: string }>;
+  joinToday: (
+    employeeId?: string,
+    departmentId?: string,
+    location?: CapturedLocation
+  ) => Promise<{ success: boolean; message: string }>;
   endToday: (employeeId?: string, departmentId?: string) => Promise<{ success: boolean; message: string }>;
   saveDailyNotes: (employeeId: string, departmentId: string, notes: string) => Promise<void>;
   getEmployeeTodayActivity: (employeeId: string, departmentId?: string) => DailyActivity | undefined;
@@ -291,16 +295,33 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const joinToday = async (
     employeeId?: string,
-    departmentId?: string
+    departmentId?: string,
+    location?: CapturedLocation
   ): Promise<{ success: boolean; message: string }> => {
     const targetDeptId = departmentId || activeDepartmentId || departments[0]?.id;
     if (!targetDeptId) {
       return { success: false, message: 'Please select a department workspace first.' };
     }
 
+    if (
+      !location ||
+      !Number.isFinite(location.latitude) ||
+      !Number.isFinite(location.longitude) ||
+      !Number.isFinite(location.locationAccuracy)
+    ) {
+      return {
+        success: false,
+        message: 'Location permission is required to mark your attendance. Please allow location access and try again.',
+      };
+    }
+
     try {
       const activity = await api.post<DailyActivity>('/activities/join', {
         departmentId: targetDeptId,
+        latitude: location.latitude,
+        longitude: location.longitude,
+        locationAccuracy: location.locationAccuracy,
+        locationCapturedAt: location.locationCapturedAt,
       });
 
       // Update local state

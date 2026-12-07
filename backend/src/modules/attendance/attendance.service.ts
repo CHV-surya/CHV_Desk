@@ -78,6 +78,12 @@ export async function getTodayAttendance(
       workingMinutes: dailyActivities.workingMinutes,
       status: dailyActivities.status,
       notes: dailyActivities.notes,
+      latitude: dailyActivities.latitude,
+      longitude: dailyActivities.longitude,
+      locationAccuracy: dailyActivities.locationAccuracy,
+      locationCapturedAt: dailyActivities.locationCapturedAt,
+      locationLabel: dailyActivities.locationLabel,
+      locationAddress: dailyActivities.locationAddress,
     })
     .from(dailyActivities)
     .where(eq(dailyActivities.workDate, today));
@@ -105,6 +111,16 @@ export async function getTodayAttendance(
       workingMinutes: duration.minutes,
       status: status === 'not_joined' ? 'not-joined' : status,
       notes: act?.notes || '',
+      ...(isAdmin
+        ? {
+            latitude: act?.latitude ?? null,
+            longitude: act?.longitude ?? null,
+            locationAccuracy: act?.locationAccuracy ?? null,
+            locationCapturedAt: act?.locationCapturedAt?.toISOString() ?? null,
+            locationLabel: act?.locationLabel ?? null,
+            locationAddress: act?.locationAddress ?? null,
+          }
+        : {}),
     };
   });
 

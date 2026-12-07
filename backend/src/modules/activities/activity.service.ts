@@ -2,6 +2,14 @@ import { db } from '../../db/index.js';
 import { dailyActivities, departments, users, projects, userDepartments } from '../../db/schema.js';
 import { eq, and, sql, desc, or, inArray } from 'drizzle-orm';
 import { getTodayDateString, calculateWorkingDuration, formatTime12h } from '../../utils/date.js';
+import { reverseGeocodeCoordinates } from '../../utils/geocode.js';
+
+export interface JoinLocationInput {
+  latitude: number;
+  longitude: number;
+  locationAccuracy: number;
+  locationCapturedAt?: string;
+}
 
 export interface ActivityFilters {
   date?: string;
@@ -108,6 +116,12 @@ export async function listActivities(filters: ActivityFilters) {
       workingMinutes: dailyActivities.workingMinutes,
       notes: dailyActivities.notes,
       status: dailyActivities.status,
+      latitude: dailyActivities.latitude,
+      longitude: dailyActivities.longitude,
+      locationAccuracy: dailyActivities.locationAccuracy,
+      locationCapturedAt: dailyActivities.locationCapturedAt,
+      locationLabel: dailyActivities.locationLabel,
+      locationAddress: dailyActivities.locationAddress,
       createdAt: dailyActivities.createdAt,
       updatedAt: dailyActivities.updatedAt,
     })
@@ -142,6 +156,16 @@ export async function listActivities(filters: ActivityFilters) {
       status: r.status,
       notes: r.notes || '',
       updatedAt: r.updatedAt.toISOString(),
+      ...(isAdmin
+        ? {
+            latitude: r.latitude ?? null,
+            longitude: r.longitude ?? null,
+            locationAccuracy: r.locationAccuracy ?? null,
+            locationCapturedAt: r.locationCapturedAt?.toISOString() ?? null,
+            locationLabel: r.locationLabel ?? null,
+            locationAddress: r.locationAddress ?? null,
+          }
+        : {}),
     };
   });
 }
@@ -245,7 +269,31 @@ export async function getTodayActivityForEmployee(employeeId: string, department
   };
 }
 
-export async function joinToday(employeeId: string, departmentId: string) {
+export async function joinToday(
+  employeeId: string,
+  departmentId: string,
+  location: JoinLocationInput
+) {
+  if (
+    !location ||
+    typeof location.latitude !== 'number' ||
+    typeof location.longitude !== 'number' ||
+    typeof location.locationAccuracy !== 'number' ||
+    !Number.isFinite(location.latitude) ||
+    !Number.isFinite(location.longitude) ||
+    !Number.isFinite(location.locationAccuracy) ||
+    location.latitude < -90 ||
+    location.latitude > 90 ||
+    location.longitude < -180 ||
+    location.longitude > 180 ||
+    location.locationAccuracy < 0
+  ) {
+    throw {
+      status: 422,
+      message: 'Valid location coordinates are required to mark attendance.',
+    };
+  }
+
   const today = getTodayDateString();
   const now = new Date();
 
@@ -289,6 +337,18 @@ export async function joinToday(employeeId: string, departmentId: string) {
     };
   }
 
+  // Validate locationCapturedAt within a sensible ±10 minute window of server time, else default to server time
+  let capturedAt = now;
+  if (location.locationCapturedAt) {
+    const parsed = new Date(location.locationCapturedAt);
+    if (!isNaN(parsed.getTime()) && Math.abs(now.getTime() - parsed.getTime()) <= 10 * 60 * 1000) {
+      capturedAt = parsed;
+    }
+  }
+
+  // Best-effort reverse geocoding; never blocks or fails JOIN
+  const geocoded = await reverseGeocodeCoordinates(location.latitude, location.longitude);
+
   let activityId: string;
 
   if (existing) {
@@ -298,6 +358,12 @@ export async function joinToday(employeeId: string, departmentId: string) {
         departmentId,
         joinTime: now,
         status: 'working',
+        latitude: location.latitude,
+        longitude: location.longitude,
+        locationAccuracy: location.locationAccuracy,
+        locationCapturedAt: capturedAt,
+        locationLabel: geocoded.label,
+        locationAddress: geocoded.address,
         updatedAt: now,
       })
       .where(eq(dailyActivities.id, existing.id))
@@ -314,11 +380,18 @@ export async function joinToday(employeeId: string, departmentId: string) {
         status: 'working',
         workingMinutes: 0,
         notes: '',
+        latitude: location.latitude,
+        longitude: location.longitude,
+        locationAccuracy: location.locationAccuracy,
+        locationCapturedAt: capturedAt,
+        locationLabel: geocoded.label,
+        locationAddress: geocoded.address,
       })
       .returning();
     activityId = created.id;
   }
 
+  void activityId;
   return getTodayActivityForEmployee(employeeId);
 }
 

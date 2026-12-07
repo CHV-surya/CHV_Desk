@@ -51,10 +51,15 @@ export async function getTodayActivity(req: Request, res: Response, next: NextFu
 
 export async function join(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { departmentId } = req.body;
+    const { departmentId, latitude, longitude, locationAccuracy, locationCapturedAt } = req.body;
     const userId = req.user!.userId;
 
-    const activity = await activityService.joinToday(userId, departmentId);
+    const activity = await activityService.joinToday(userId, departmentId, {
+      latitude,
+      longitude,
+      locationAccuracy,
+      locationCapturedAt,
+    });
     sendSuccess(res, activity, 'Clocked in successfully for today!');
   } catch (error: any) {
     if (error.status) {

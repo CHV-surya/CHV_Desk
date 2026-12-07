@@ -42,6 +42,13 @@ export interface Project {
   assignedEditors?: { id: string; fullName: string; username: string }[];
 }
 
+export interface CapturedLocation {
+  latitude: number;
+  longitude: number;
+  locationAccuracy: number;
+  locationCapturedAt: string;
+}
+
 export interface DailyActivity {
   id: string;
   employeeId: string;
@@ -56,6 +63,12 @@ export interface DailyActivity {
   notes: string;
   lastSavedNotesTime?: string;
   updatedAt?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  locationAccuracy?: number | null;
+  locationCapturedAt?: string | null;
+  locationLabel?: string | null;
+  locationAddress?: string | null;
 }
 
 export interface AttendanceRecord {
@@ -67,6 +80,12 @@ export interface AttendanceRecord {
   endTime: string | null;
   workingHours: string | null;
   status: ActivityStatus;
+  latitude?: number | null;
+  longitude?: number | null;
+  locationAccuracy?: number | null;
+  locationCapturedAt?: string | null;
+  locationLabel?: string | null;
+  locationAddress?: string | null;
 }
 
 // Digital Marketing Module Types

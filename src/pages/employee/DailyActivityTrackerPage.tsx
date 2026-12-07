@@ -5,6 +5,7 @@ import { useData } from '../../context/DataContext';
 import { getFormattedDate } from '../../data/mockData';
 import { JoinEndTracker } from '../../components/activity/JoinEndTracker';
 import { DailyNotes } from '../../components/activity/DailyNotes';
+import { CapturedLocation } from '../../types';
 
 export const DailyActivityTrackerPage: React.FC = () => {
   const { currentUser, activeDepartmentId } = useAuth();
@@ -23,11 +24,11 @@ export const DailyActivityTrackerPage: React.FC = () => {
     ? getEmployeeTodayActivity(currentUser.id, activeDept?.id)
     : undefined;
 
-  const handleJoin = () => {
+  const handleJoin = (location: CapturedLocation) => {
     if (!currentUser || !activeDept) {
       return { success: false, message: 'Missing user or department.' };
     }
-    return joinToday(currentUser.id, activeDept.id);
+    return joinToday(currentUser.id, activeDept.id, location);
   };
 
   const handleEnd = () => {

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   FolderKanban,
@@ -18,9 +18,13 @@ import {
   Target,
   Sparkles,
   FileSpreadsheet,
+  MapPinOff,
+  RefreshCw,
+  AlertCircle,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
+import { captureJoinLocation } from '../../lib/geolocation';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 
@@ -49,10 +53,74 @@ export const DepartmentDashboard: React.FC = () => {
     (p) => p.departmentId === activeDept?.id && (!currentUser || p.createdBy === currentUser.id)
   );
 
+  const [joinStage, setJoinStage] = useState<'idle' | 'locating' | 'submitting'>('idle');
+  const [isEnding, setIsEnding] = useState(false);
+  const [locationError, setLocationError] = useState<{ message: string; guidance: string } | null>(null);
+  const [sessionFeedback, setSessionFeedback] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+
   // Today's activity for this employee in this department
   const todayActivity = currentUser
     ? getEmployeeTodayActivity(currentUser.id, activeDept?.id)
     : undefined;
+
+  const isJoining = joinStage !== 'idle';
+
+  const handleQuickJoin = async () => {
+    if (!currentUser || !activeDept || isJoining || todayActivity?.joinTime) return;
+    setLocationError(null);
+    setSessionFeedback(null);
+    setJoinStage('locating');
+
+    try {
+      const locResult = await captureJoinLocation();
+      if (!locResult.ok) {
+        setJoinStage('idle');
+        setLocationError({
+          message: locResult.message,
+          guidance: locResult.guidance,
+        });
+        return;
+      }
+
+      setJoinStage('submitting');
+      const result = await joinToday(currentUser.id, activeDept.id, locResult.location);
+      setJoinStage('idle');
+      setSessionFeedback({
+        text: result.message,
+        type: result.success ? 'success' : 'error',
+      });
+      if (result.success) {
+        setTimeout(() => setSessionFeedback(null), 4000);
+      }
+    } catch (err: any) {
+      setJoinStage('idle');
+      setSessionFeedback({
+        text: err?.message || 'Failed to clock in for today.',
+        type: 'error',
+      });
+    }
+  };
+
+  const handleQuickEnd = async () => {
+    if (!currentUser || !activeDept || isEnding) return;
+    setIsEnding(true);
+    setSessionFeedback(null);
+    try {
+      const result = await endToday(currentUser.id, activeDept.id);
+      setIsEnding(false);
+      setSessionFeedback({
+        text: result.message,
+        type: result.success ? 'success' : 'error',
+      });
+      setTimeout(() => setSessionFeedback(null), 4000);
+    } catch (err: any) {
+      setIsEnding(false);
+      setSessionFeedback({
+        text: err?.message || 'Failed to clock out.',
+        type: 'error',
+      });
+    }
+  };
 
   const todayStatus = todayActivity?.status || 'not-joined';
 
@@ -281,63 +349,108 @@ export const DepartmentDashboard: React.FC = () => {
       </div>
 
       {/* Quick Session Controller */}
-      <div className="glass-card rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <div
-              className="w-9 h-9 rounded-xl flex items-center justify-center shadow-2xs"
-              style={{ backgroundColor: `${identity.accentColor}15`, border: `1px solid ${identity.accentColor}30` }}
-            >
-              <Clock className="w-5 h-5" style={{ color: identity.accentColor }} />
+      <div className="glass-card rounded-2xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-3">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shadow-sm"
+                style={{ backgroundColor: `${identity.accentColor}15`, border: `1px solid ${identity.accentColor}30` }}
+              >
+                <Clock className="w-5 h-5" style={{ color: identity.accentColor }} />
+              </div>
+              <h3 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
+                {identity.bannerTag} • Time & Session Controls
+              </h3>
             </div>
-            <h3 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
-              {identity.bannerTag} • Time & Session Controls
-            </h3>
+            <p className="text-sm text-slate-500 mt-2 ml-12 font-medium">
+              {todayActivity?.joinTime
+                ? `Shift active since ${todayActivity.joinTime}. Click END to record your latest progress.`
+                : `Click JOIN to record your official work session start time and location for ${activeDept?.name}.`}
+            </p>
           </div>
-          <p className="text-sm text-slate-500 mt-2 ml-12 font-medium">
-            {todayActivity?.joinTime
-              ? `Shift active since ${todayActivity.joinTime}. Click END to record your latest progress.`
-              : `Click JOIN to record your official work session start time for ${activeDept?.name}.`}
-          </p>
+
+          <div className="flex items-center gap-3 flex-shrink-0">
+            {!todayActivity?.joinTime ? (
+              <Button
+                variant="primary"
+                size="md"
+                disabled={isJoining}
+                isLoading={isJoining}
+                onClick={handleQuickJoin}
+                icon={<LogIn className="w-4 h-4" />}
+              >
+                {joinStage === 'locating'
+                  ? 'Capturing location...'
+                  : joinStage === 'submitting'
+                    ? 'Marking attendance...'
+                    : 'JOIN Shift'}
+              </Button>
+            ) : (
+              <Button
+                variant="secondary"
+                size="md"
+                disabled={isEnding}
+                isLoading={isEnding}
+                onClick={handleQuickEnd}
+                icon={<LogOut className="w-4 h-4" />}
+              >
+                {todayActivity.endTime ? 'Update END Time' : 'END Work Session'}
+              </Button>
+            )}
+
+            <Button
+              variant="outline"
+              size="md"
+              onClick={() => navigate('/employee/activity')}
+            >
+              Open Notes & Log
+            </Button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-3 flex-shrink-0">
-          {!todayActivity?.joinTime ? (
-            <Button
-              variant="primary"
-              size="md"
-              onClick={() => {
-                if (currentUser && activeDept) {
-                  joinToday(currentUser.id, activeDept.id);
-                }
-              }}
-              icon={<LogIn className="w-4 h-4" />}
-            >
-              JOIN Shift
-            </Button>
-          ) : (
-            <Button
-              variant="secondary"
-              size="md"
-              onClick={() => {
-                if (currentUser && activeDept) {
-                  endToday(currentUser.id, activeDept.id);
-                }
-              }}
-              icon={<LogOut className="w-4 h-4" />}
-            >
-              {todayActivity.endTime ? 'Update END Time' : 'END Work Session'}
-            </Button>
-          )}
-
-          <Button
-            variant="outline"
-            size="md"
-            onClick={() => navigate('/employee/activity')}
+        {locationError && !todayActivity?.joinTime && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
-            Open Notes & Log
-          </Button>
-        </div>
+            <div className="flex items-start gap-2.5">
+              <MapPinOff className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="text-sm font-bold text-rose-900">{locationError.message}</p>
+                <p className="text-xs text-rose-700 font-medium">{locationError.guidance}</p>
+              </div>
+            </div>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={handleQuickJoin}
+              disabled={isJoining}
+              isLoading={isJoining}
+              icon={<RefreshCw className="w-3.5 h-3.5" />}
+              className="flex-shrink-0 self-start sm:self-center"
+            >
+              Retry
+            </Button>
+          </div>
+        )}
+
+        {sessionFeedback && (
+          <div
+            className={`p-3 rounded-xl text-sm flex items-center gap-2 font-medium ${
+              sessionFeedback.type === 'success'
+                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                : 'bg-rose-50 text-rose-800 border border-rose-200'
+            }`}
+          >
+            {sessionFeedback.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+            )}
+            <span>{sessionFeedback.text}</span>
+          </div>
+        )}
       </div>
 
       {/* Department Projects Section */}

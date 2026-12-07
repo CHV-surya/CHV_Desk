@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
-import { LogIn, LogOut, Clock, CheckCircle2, AlertCircle } from 'lucide-react';
-import { DailyActivity } from '../../types';
+import { LogIn, LogOut, Clock, CheckCircle2, AlertCircle, MapPin, MapPinOff, RefreshCw } from 'lucide-react';
+import { CapturedLocation, DailyActivity } from '../../types';
+import { captureJoinLocation } from '../../lib/geolocation';
 import { Badge } from '../common/Badge';
 import { Button } from '../common/Button';
 
 interface JoinEndTrackerProps {
   activity?: DailyActivity;
-  onJoin: () => { success: boolean; message: string } | Promise<{ success: boolean; message: string }>;
+  onJoin: (
+    location: CapturedLocation
+  ) => { success: boolean; message: string } | Promise<{ success: boolean; message: string }>;
   onEnd: () => { success: boolean; message: string } | Promise<{ success: boolean; message: string }>;
   departmentName: string;
 }
@@ -18,24 +21,45 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
   departmentName,
 }) => {
   const [feedbackMessage, setFeedbackMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
-  const [isJoining, setIsJoining] = useState(false);
+  const [locationError, setLocationError] = useState<{ message: string; guidance: string } | null>(null);
+  const [joinStage, setJoinStage] = useState<'idle' | 'locating' | 'submitting'>('idle');
   const [isEnding, setIsEnding] = useState(false);
 
+  const isJoining = joinStage !== 'idle';
   const hasJoined = Boolean(activity?.joinTime);
   const status = activity?.status || 'not-joined';
 
   const handleJoinClick = async () => {
-    setIsJoining(true);
+    if (isJoining || hasJoined) return;
+
+    setFeedbackMessage(null);
+    setLocationError(null);
+    setJoinStage('locating');
+
     try {
-      const result = await onJoin();
-      setIsJoining(false);
+      const locResult = await captureJoinLocation();
+      if (!locResult.ok) {
+        setJoinStage('idle');
+        setLocationError({
+          message: locResult.message,
+          guidance: locResult.guidance,
+        });
+        return;
+      }
+
+      setJoinStage('submitting');
+      const result = await onJoin(locResult.location);
+      setJoinStage('idle');
+
       setFeedbackMessage({
         text: result.message,
         type: result.success ? 'success' : 'error',
       });
-      setTimeout(() => setFeedbackMessage(null), 4000);
+      if (result.success) {
+        setTimeout(() => setFeedbackMessage(null), 4000);
+      }
     } catch (err: any) {
-      setIsJoining(false);
+      setJoinStage('idle');
       setFeedbackMessage({
         text: err?.message || 'Failed to record join time',
         type: 'error',
@@ -44,6 +68,7 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
   };
 
   const handleEndClick = async () => {
+    if (isEnding || !hasJoined) return;
     setIsEnding(true);
     try {
       const result = await onEnd();
@@ -76,7 +101,7 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
             </span>
           </div>
           <p className="text-xs sm:text-[13px] text-slate-500 mt-1 font-medium">
-            System time is recorded automatically in 12-hour format upon action
+            System time and current location are recorded automatically upon JOIN
           </p>
         </div>
 
@@ -85,6 +110,35 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
           <Badge status={status} dot size="md" />
         </div>
       </div>
+
+      {/* Mandatory location error banner with Retry */}
+      {locationError && !hasJoined && (
+        <div
+          role="alert"
+          className="mt-4 p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-3">
+            <MapPinOff className="w-5 h-5 text-rose-600 flex-shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-rose-900">{locationError.message}</p>
+              <p className="text-xs text-rose-700 font-medium leading-relaxed">
+                {locationError.guidance}
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={handleJoinClick}
+            disabled={isJoining}
+            isLoading={isJoining}
+            icon={<RefreshCw className="w-3.5 h-3.5" />}
+            className="flex-shrink-0 self-start sm:self-center"
+          >
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* Notification banner if action clicked */}
       {feedbackMessage && (
@@ -111,28 +165,30 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
           className={`p-5 rounded-2xl border transition-all ${
             hasJoined
               ? 'bg-slate-50 border-slate-200 opacity-90'
-              : 'bg-blue-50/30 border-blue-200/80 hover:border-blue-300 shadow-2xs'
+              : 'bg-blue-50/30 border-blue-200/80 hover:border-blue-300 shadow-sm'
           }`}
         >
           <div className="flex items-start justify-between">
             <div className="flex items-center gap-3">
               <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-2xs ${
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-sm ${
                   hasJoined ? 'bg-slate-200 text-slate-600' : 'bg-blue-600 text-white'
                 }`}
               >
-                <LogIn className="w-4.5 h-4.5" />
+                <LogIn className="w-4 h-4" />
               </div>
               <div>
                 <h4 className="font-extrabold text-slate-900 text-sm uppercase tracking-wide">
                   JOIN WORK DAY
                 </h4>
-                <p className="text-xs text-slate-400 font-medium">Records official session start time</p>
+                <p className="text-xs text-slate-400 font-medium">
+                  Records official start time &amp; verifies location
+                </p>
               </div>
             </div>
           </div>
 
-          <div className="mt-4 pt-3.5 border-t border-slate-200/60 flex items-center justify-between">
+          <div className="mt-4 pt-3.5 border-t border-slate-200/60 flex items-center justify-between gap-3">
             <div>
               <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">
                 Recorded Join Time
@@ -155,14 +211,25 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
               icon={<LogIn className="w-4 h-4" />}
               className="px-5"
             >
-              {hasJoined ? 'Clocked In' : 'Click to JOIN'}
+              {hasJoined
+                ? 'Clocked In'
+                : joinStage === 'locating'
+                  ? 'Capturing location...'
+                  : joinStage === 'submitting'
+                    ? 'Marking attendance...'
+                    : 'Click to JOIN'}
             </Button>
           </div>
 
-          {hasJoined && (
+          {hasJoined ? (
             <p className="text-xs text-slate-500 mt-2.5 flex items-center gap-1.5 font-medium">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
               JOIN is recorded once per calendar date.
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500 mt-2.5 flex items-center gap-1.5 font-medium">
+              <MapPin className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
+              Location permission is required when clicking JOIN.
             </p>
           )}
         </div>
@@ -172,17 +239,17 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
           className={`p-5 rounded-2xl border transition-all ${
             !hasJoined
               ? 'bg-slate-50/50 border-slate-200 opacity-60'
-              : 'bg-purple-50/30 border-purple-200/80 hover:border-purple-300 shadow-2xs'
+              : 'bg-purple-50/30 border-purple-200/80 hover:border-purple-300 shadow-sm'
           }`}
         >
           <div className="flex items-start justify-between">
             <div className="flex items-center gap-3">
               <div
-                className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-2xs ${
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shadow-sm ${
                   hasJoined ? 'bg-purple-600 text-white' : 'bg-slate-200 text-slate-500'
                 }`}
               >
-                <LogOut className="w-4.5 h-4.5" />
+                <LogOut className="w-4 h-4" />
               </div>
               <div>
                 <h4 className="font-extrabold text-slate-900 text-sm uppercase tracking-wide">

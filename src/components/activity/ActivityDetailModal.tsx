@@ -1,6 +1,11 @@
 import React from 'react';
-import { Clock, Calendar, Building2, FileText, CheckCircle2 } from 'lucide-react';
+import { FileText, MapPin, ExternalLink } from 'lucide-react';
 import { DailyActivity } from '../../types';
+import {
+  formatAccuracyMeters,
+  formatLocationCapturedAtIST,
+  getDisplayLocationLabel,
+} from '../../lib/geolocation';
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 
@@ -8,14 +13,27 @@ interface ActivityDetailModalProps {
   activity: DailyActivity | null;
   isOpen: boolean;
   onClose: () => void;
+  showLocation?: boolean;
 }
 
 export const ActivityDetailModal: React.FC<ActivityDetailModalProps> = ({
   activity,
   isOpen,
   onClose,
+  showLocation = false,
 }) => {
   if (!activity) return null;
+
+  const hasCoords =
+    typeof activity.latitude === 'number' &&
+    typeof activity.longitude === 'number' &&
+    Number.isFinite(activity.latitude) &&
+    Number.isFinite(activity.longitude);
+
+  const compactLabel = getDisplayLocationLabel(activity);
+  const mapsUrl = hasCoords
+    ? `https://www.google.com/maps?q=${encodeURIComponent(`${activity.latitude},${activity.longitude}`)}`
+    : null;
 
   return (
     <Modal
@@ -29,7 +47,7 @@ export const ActivityDetailModal: React.FC<ActivityDetailModalProps> = ({
         {/* Employee & Dept Profile Card */}
         <div className="flex items-center justify-between gap-3 p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-sm flex-shrink-0 shadow-2xs">
+            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-sm flex-shrink-0 shadow-sm">
               {activity.employeeName.charAt(0)}
             </div>
             <div>
@@ -46,7 +64,7 @@ export const ActivityDetailModal: React.FC<ActivityDetailModalProps> = ({
 
         {/* Timestamps Grid */}
         <div className="grid grid-cols-3 gap-3">
-          <div className="p-3 bg-white border border-slate-200/80 rounded-xl text-center shadow-2xs">
+          <div className="p-3 bg-white border border-slate-200/80 rounded-xl text-center shadow-sm">
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-1">
               Join Time
             </span>
@@ -55,7 +73,7 @@ export const ActivityDetailModal: React.FC<ActivityDetailModalProps> = ({
             </p>
           </div>
 
-          <div className="p-3 bg-white border border-slate-200/80 rounded-xl text-center shadow-2xs">
+          <div className="p-3 bg-white border border-slate-200/80 rounded-xl text-center shadow-sm">
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-1">
               Latest End
             </span>
@@ -64,7 +82,7 @@ export const ActivityDetailModal: React.FC<ActivityDetailModalProps> = ({
             </p>
           </div>
 
-          <div className="p-3 bg-white border border-slate-200/80 rounded-xl text-center shadow-2xs">
+          <div className="p-3 bg-white border border-slate-200/80 rounded-xl text-center shadow-sm">
             <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-1">
               Duration
             </span>
@@ -73,6 +91,67 @@ export const ActivityDetailModal: React.FC<ActivityDetailModalProps> = ({
             </p>
           </div>
         </div>
+
+        {/* Captured JOIN Location (Admin view only) */}
+        {showLocation && (
+          <div className="p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h5 className="text-xs sm:text-[13px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-blue-600" />
+                JOIN Attendance Location
+              </h5>
+              {mapsUrl && (
+                <a
+                  href={mapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-800"
+                >
+                  <span>Open Map</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+
+            {hasCoords ? (
+              <div className="space-y-1.5 text-xs">
+                {compactLabel && (
+                  <p className="text-sm font-bold text-slate-900">{compactLabel}</p>
+                )}
+                {activity.locationAddress && (
+                  <p className="text-slate-600 leading-relaxed">{activity.locationAddress}</p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 font-mono text-slate-700">
+                  <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                    <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                      Latitude
+                    </span>
+                    <span className="font-bold">{activity.latitude!.toFixed(6)}</span>
+                  </div>
+                  <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                    <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                      Longitude
+                    </span>
+                    <span className="font-bold">{activity.longitude!.toFixed(6)}</span>
+                  </div>
+                  <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                    <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                      Accuracy
+                    </span>
+                    <span className="font-bold text-emerald-700">
+                      {formatAccuracyMeters(activity.locationAccuracy)}
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 font-mono pt-0.5">
+                  Captured: {formatLocationCapturedAtIST(activity.locationCapturedAt)}
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400 italic">Not recorded</p>
+            )}
+          </div>
+        )}
 
         {/* Full Daily Notes */}
         <div>

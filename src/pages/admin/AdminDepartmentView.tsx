@@ -209,7 +209,7 @@ export const AdminDepartmentView: React.FC = () => {
       )}
 
       {activeTab === 'activities' && (
-        <ActivityTable activities={deptActivities} showEmployeeName={true} />
+        <ActivityTable activities={deptActivities} showEmployeeName={true} showLocation={true} />
       )}
 
       {/* Add Project Modal */}

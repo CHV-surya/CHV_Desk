@@ -174,6 +174,8 @@ export async function listActivities(filters: ActivityFilters) {
     .limit(limit)
     .offset(offset);
 
+  const canViewLocations = isAdmin || userRole === 'manager';
+
   return rows.map((r) => {
     const duration = calculateWorkingDuration(r.joinTime, r.endTime, r.status);
     return {
@@ -196,7 +198,7 @@ export async function listActivities(filters: ActivityFilters) {
       status: r.status,
       notes: r.notes || '',
       updatedAt: r.updatedAt.toISOString(),
-      ...(isAdmin
+      ...(canViewLocations
         ? {
             latitude: r.latitude ?? null,
             longitude: r.longitude ?? null,

@@ -6,6 +6,7 @@ import { Button } from '../common/Button';
 import { Avatar } from '../common/Avatar';
 import { ActivityDetailModal } from '../activity/ActivityDetailModal';
 import { useData } from '../../context/DataContext';
+import { useAuth } from '../../context/AuthContext';
 
 interface RecentActivityTableProps {
   activities: DailyActivity[];
@@ -64,6 +65,8 @@ export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
   onViewAll,
 }) => {
   const { projects, employees } = useData();
+  const { currentUser } = useAuth();
+  const canViewLocation = currentUser?.role === 'admin' || currentUser?.role === 'manager';
   const [selectedActivity, setSelectedActivity] = useState<DailyActivity | null>(null);
   const [statusTab, setStatusTab] = useState<'all' | 'working' | 'completed' | 'not-joined'>('all');
 
@@ -276,6 +279,7 @@ export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
         activity={selectedActivity}
         isOpen={!!selectedActivity}
         onClose={() => setSelectedActivity(null)}
+        showLocation={canViewLocation}
       />
     </div>
   );

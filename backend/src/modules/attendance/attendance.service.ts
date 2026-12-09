@@ -94,6 +94,8 @@ export async function getTodayAttendance(
     .from(dailyActivities)
     .where(eq(dailyActivities.workDate, today));
 
+  const canViewLocations = isAdmin || userRole === 'manager';
+
   // Build unified attendance roster: every employee has a record for today (either from activity or not-joined)
   const roster = allStaff.map((emp) => {
     const act = activities.find((a) => a.employeeId === emp.id);
@@ -117,7 +119,7 @@ export async function getTodayAttendance(
       workingMinutes: duration.minutes,
       status: status === 'not_joined' ? 'not-joined' : status,
       notes: act?.notes || '',
-      ...(isAdmin
+      ...(canViewLocations
         ? {
             latitude: act?.latitude ?? null,
             longitude: act?.longitude ?? null,
@@ -136,8 +138,11 @@ export async function getTodayAttendance(
     };
   });
 
-  // If not admin, return only self
-  let filtered = isAdmin ? roster : roster.filter((r) => r.employeeId === currentUserId);
+  // Admin and Manager (already scoped to managerDeptIds above) see full scoped roster; regular employees see only self
+  let filtered =
+    isAdmin || userRole === 'manager'
+      ? roster
+      : roster.filter((r) => r.employeeId === currentUserId);
 
   if (filters.departmentId && filters.departmentId !== 'all') {
     filtered = filtered.filter((r) => r.departmentIds.includes(filters.departmentId!));

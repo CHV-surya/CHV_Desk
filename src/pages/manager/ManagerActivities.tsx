@@ -171,7 +171,7 @@ export const ManagerActivities: React.FC = () => {
       </div>
 
       {/* Activity Table */}
-      <ActivityTable activities={filteredActivities} showEmployeeName={true} />
+      <ActivityTable activities={filteredActivities} showEmployeeName={true} showLocation={true} />
     </div>
   );
 };

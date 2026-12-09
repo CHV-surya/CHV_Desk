@@ -360,6 +360,29 @@ export const bdaAssignmentHistory = pgTable(
   ]
 );
 
+// 9c-ii. BDA Customer Follow-ups & Progress History (Append-only chronological timeline)
+export const bdaCustomerFollowups = pgTable(
+  'bda_customer_followups',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    customerId: uuid('customer_id')
+      .notNull()
+      .references(() => bdaCustomers.id, { onDelete: 'cascade' }),
+    authorId: uuid('author_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'restrict' }),
+    entryType: varchar('entry_type', { length: 30 }).default('follow_up').notNull(), // 'follow_up' | 'progress_update'
+    note: text('note').notNull(),
+    followUpStatus: varchar('follow_up_status', { length: 50 }),
+    nextFollowUpDate: date('next_follow_up_date'), // YYYY-MM-DD
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('bda_customer_followups_customer_created_idx').on(table.customerId, table.createdAt),
+    index('bda_customer_followups_author_idx').on(table.authorId),
+  ]
+);
+
 // 9d. BDA Shared Meeting Schedule (Individual meeting records across One-time, Multiple Dates, Recurring)
 export const bdaMeetings = pgTable(
   'bda_meetings',
@@ -591,7 +614,7 @@ export const schedulerTasksRelations = relations(schedulerTasks, ({ one }) => ({
   }),
 }));
 
-export const bdaCustomersRelations = relations(bdaCustomers, ({ one }) => ({
+export const bdaCustomersRelations = relations(bdaCustomers, ({ one, many }) => ({
   project: one(projects, {
     fields: [bdaCustomers.projectId],
     references: [projects.id],
@@ -605,6 +628,18 @@ export const bdaCustomersRelations = relations(bdaCustomers, ({ one }) => ({
     fields: [bdaCustomers.updatedBy],
     references: [users.id],
     relationName: 'bdaCustomerUpdater',
+  }),
+  followups: many(bdaCustomerFollowups),
+}));
+
+export const bdaCustomerFollowupsRelations = relations(bdaCustomerFollowups, ({ one }) => ({
+  customer: one(bdaCustomers, {
+    fields: [bdaCustomerFollowups.customerId],
+    references: [bdaCustomers.id],
+  }),
+  author: one(users, {
+    fields: [bdaCustomerFollowups.authorId],
+    references: [users.id],
   }),
 }));
 
@@ -740,6 +775,9 @@ export type NewBdaAssignmentConfig = InferInsertModel<typeof bdaAssignmentConfig
 
 export type BdaAssignmentHistoryRecord = InferSelectModel<typeof bdaAssignmentHistory>;
 export type NewBdaAssignmentHistoryRecord = InferInsertModel<typeof bdaAssignmentHistory>;
+
+export type BdaCustomerFollowup = InferSelectModel<typeof bdaCustomerFollowups>;
+export type NewBdaCustomerFollowup = InferInsertModel<typeof bdaCustomerFollowups>;
 
 export type BdaMeeting = InferSelectModel<typeof bdaMeetings>;
 export type NewBdaMeeting = InferInsertModel<typeof bdaMeetings>;

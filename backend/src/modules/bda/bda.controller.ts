@@ -133,6 +133,45 @@ export async function getCustomerAssignmentHistory(
 }
 
 /**
+ * GET /api/bda/customers/:customerId/followups
+ */
+export async function getCustomerFollowUps(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const { customerId } = req.params;
+    const followUps = await bdaService.getCustomerFollowUps(
+      customerId,
+      req.user!.userId,
+      req.user!.role
+    );
+    sendSuccess(res, { followUps }, 'Follow-up and progress history retrieved');
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
+ * POST /api/bda/customers/:customerId/followups
+ */
+export async function addCustomerFollowUp(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const { customerId } = req.params;
+    const user = { id: req.user!.userId, role: req.user!.role };
+    const result = await bdaService.addCustomerFollowUp(customerId, req.body, user);
+    sendSuccess(res, result, 'Follow-up update recorded successfully', 201);
+  } catch (error: any) {
+    handleControllerError(error, res, next);
+  }
+}
+
+/**
  * POST /api/bda/customers
  */
 export async function createCustomer(

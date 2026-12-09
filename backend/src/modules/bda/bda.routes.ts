@@ -76,6 +76,13 @@ const assignCustomerSchema = z.object({
   notes: emptyStringToNull,
 });
 
+const addFollowUpSchema = z.object({
+  entryType: z.enum(['follow_up', 'progress_update']).optional(),
+  note: z.string().trim().min(1, 'Follow-up or progress note is required').max(4000),
+  followUpStatus: z.enum(BDA_STATUSES as unknown as [string, ...string[]]).optional(),
+  nextFollowUpDate: optionalDateOrNull,
+});
+
 const previewImportSchema = z.object({
   fileBase64: z.string().min(1, 'File content is required'),
   fileName: z.string().max(255).optional(),
@@ -176,6 +183,8 @@ router.get('/projects/search', controller.searchProjects);
 router.get('/customers', controller.listCustomers);
 router.get('/customers/:customerId', controller.getCustomer);
 router.get('/customers/:customerId/assignment-history', controller.getCustomerAssignmentHistory);
+router.get('/customers/:customerId/followups', controller.getCustomerFollowUps);
+router.post('/customers/:customerId/followups', validateBody(addFollowUpSchema), controller.addCustomerFollowUp);
 router.post('/customers', validateBody(createCustomerSchema), controller.createCustomer);
 router.patch('/customers/:customerId', validateBody(updateCustomerSchema), controller.updateCustomer);
 router.post('/customers/:customerId/assign', validateBody(assignCustomerSchema), controller.assignCustomer);

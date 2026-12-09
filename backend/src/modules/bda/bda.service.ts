@@ -6,6 +6,7 @@ import {
   bdaUploadBatches,
   bdaAssignmentConfigs,
   bdaAssignmentHistory,
+  bdaCustomerFollowups,
   projects,
   departments,
   users,
@@ -470,6 +471,50 @@ export function canUserAccessCustomerRecord(
   return customer.createdBy === user.id;
 }
 
+/**
+ * Checks whether a BDA user can edit core customer information fields.
+ * Allowed for BDA Managers (global or department-scoped) and users with `bda.customers.edit`
+ * who also have access to the specific customer record.
+ */
+export function canUserEditCustomerInfo(
+  user: { id: string; role: string },
+  access: EffectiveDepartmentAccess,
+  customer: { assignedTo: string | null; createdBy: string }
+): boolean {
+  if (user.role === 'admin') return false;
+  const hasEditCapability =
+    access.isDepartmentManager || Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_EDIT]);
+  if (!hasEditCapability) return false;
+  return canUserAccessCustomerRecord(
+    {
+      id: user.id,
+      role: user.role,
+      canViewAll:
+        access.isDepartmentManager || Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]),
+    },
+    customer
+  );
+}
+
+/**
+ * Checks whether a BDA user can add follow-up updates or progress notes for a customer.
+ * - BDA Managers retain full management permissions.
+ * - Regular employees MUST be assigned to this specific customer (or be the creator of a legacy unassigned record).
+ * - Unassigned employees cannot add or modify follow-ups on another employee's customer, even if they have read-all access.
+ */
+export function canUserAddFollowUp(
+  user: { id: string; role: string },
+  access: EffectiveDepartmentAccess,
+  customer: { assignedTo: string | null; createdBy: string }
+): boolean {
+  if (user.role === 'admin') return false;
+  if (access.isDepartmentManager) return true;
+  if (customer.assignedTo) {
+    return customer.assignedTo === user.id;
+  }
+  return customer.createdBy === user.id;
+}
+
 // ─── SUMMARY & PROJECTS ───
 
 export async function getBdaSummary(userId: string, userRole: string) {
@@ -779,7 +824,24 @@ export async function getCustomerById(customerId: string, userId: string, userRo
     };
   }
 
-  return customer;
+  return {
+    ...customer,
+    profilePermissions: {
+      canEditCustomer: canUserEditCustomerInfo({ id: userId, role: userRole }, access, customer),
+      canAddFollowUp: canUserAddFollowUp({ id: userId, role: userRole }, access, customer),
+      canManageAssignment: Boolean(access.permissions[BDA_PERMISSIONS.ASSIGNMENTS_MANAGE]),
+      canDeleteCustomer:
+        Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_DELETE]) &&
+        canUserAccessCustomerRecord(
+          {
+            id: userId,
+            role: userRole,
+            canViewAll: Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]),
+          },
+          customer
+        ),
+    },
+  };
 }
 
 // ─── DUPLICATE INDEX BUILDER ───
@@ -992,6 +1054,18 @@ export async function createCustomer(
     });
   }
 
+  // Record initial follow-up / remarks in chronological history if provided
+  if (input.remarks && input.remarks.trim()) {
+    await db.insert(bdaCustomerFollowups).values({
+      customerId: newCustomer.id,
+      authorId: userId,
+      entryType: 'follow_up',
+      note: input.remarks.trim(),
+      followUpStatus: input.followUpStatus || 'New',
+      nextFollowUpDate: input.nextFollowUpDate || null,
+    });
+  }
+
   return getCustomerById(newCustomer.id, userId, userRole);
 }
 
@@ -1017,12 +1091,14 @@ export async function updateCustomer(
   input: UpdateCustomerInput,
   user: { id: string; role: string }
 ) {
-  const { access } = await assertBdaPermission(
-    user.id,
-    user.role,
-    BDA_PERMISSIONS.CUSTOMERS_EDIT,
-    'Forbidden: You do not have permission to edit BDA customer records.'
-  );
+  const { access } = await assertBdaPermission(user.id, user.role);
+
+  if (!access.isDepartmentManager && !access.permissions[BDA_PERMISSIONS.CUSTOMERS_EDIT]) {
+    throw {
+      status: 403,
+      message: 'Forbidden: You do not have permission to edit BDA customer records.',
+    };
+  }
 
   if (!UUID_REGEX.test(customerId)) {
     throw { status: 400, message: 'Invalid customer ID format' };
@@ -1038,15 +1114,7 @@ export async function updateCustomer(
     throw { status: 404, message: 'Customer record not found' };
   }
 
-  if (
-    !canUserAccessCustomerRecord(
-      {
-        ...user,
-        canViewAll: Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]),
-      },
-      existing
-    )
-  ) {
+  if (!canUserEditCustomerInfo(user, access, existing)) {
     throw {
       status: 403,
       message: 'Forbidden: You do not have permission to modify this customer record',
@@ -1129,6 +1197,40 @@ export async function updateCustomer(
     .set(updateData)
     .where(eq(bdaCustomers.id, customerId));
 
+  // If remarks were updated to a new non-empty note, preserve history in bda_customer_followups
+  const nextRemark = input.remarks !== undefined ? input.remarks?.trim() || null : undefined;
+  const prevRemark = existing.remarks?.trim() || null;
+  if (nextRemark && nextRemark !== prevRemark) {
+    const [{ count: existingHistoryCount }] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(bdaCustomerFollowups)
+      .where(eq(bdaCustomerFollowups.customerId, customerId));
+
+    if (Number(existingHistoryCount || 0) === 0 && prevRemark) {
+      await db.insert(bdaCustomerFollowups).values({
+        customerId,
+        authorId: existing.updatedBy || existing.createdBy,
+        entryType: 'follow_up',
+        note: prevRemark,
+        followUpStatus: existing.followUpStatus,
+        nextFollowUpDate: existing.nextFollowUpDate,
+        createdAt: existing.createdAt,
+      });
+    }
+
+    await db.insert(bdaCustomerFollowups).values({
+      customerId,
+      authorId: user.id,
+      entryType: 'follow_up',
+      note: nextRemark,
+      followUpStatus: input.followUpStatus || existing.followUpStatus,
+      nextFollowUpDate:
+        input.nextFollowUpDate !== undefined
+          ? input.nextFollowUpDate || null
+          : existing.nextFollowUpDate,
+    });
+  }
+
   if (reassignmentOccurred) {
     await db.insert(bdaAssignmentHistory).values({
       customerId,
@@ -1142,6 +1244,210 @@ export async function updateCustomer(
   }
 
   return getCustomerById(customerId, user.id, user.role);
+}
+
+// ─── FOLLOW-UP & PROGRESS HISTORY (APPEND-ONLY TIMELINE) ───
+
+export type FollowUpEntryType = 'follow_up' | 'progress_update';
+
+export interface AddFollowUpInput {
+  entryType?: FollowUpEntryType;
+  note: string;
+  followUpStatus?: string;
+  nextFollowUpDate?: string | null;
+}
+
+export async function getCustomerFollowUps(
+  customerId: string,
+  userId: string,
+  userRole: string
+) {
+  // Validates BDA membership & record visibility
+  const customer = await getCustomerById(customerId, userId, userRole);
+
+  const rows = await db
+    .select({
+      id: bdaCustomerFollowups.id,
+      customerId: bdaCustomerFollowups.customerId,
+      authorId: bdaCustomerFollowups.authorId,
+      authorName: users.fullName,
+      authorUsername: users.username,
+      authorRole: users.role,
+      entryType: bdaCustomerFollowups.entryType,
+      note: bdaCustomerFollowups.note,
+      followUpStatus: bdaCustomerFollowups.followUpStatus,
+      nextFollowUpDate: bdaCustomerFollowups.nextFollowUpDate,
+      createdAt: bdaCustomerFollowups.createdAt,
+    })
+    .from(bdaCustomerFollowups)
+    .innerJoin(users, eq(bdaCustomerFollowups.authorId, users.id))
+    .where(eq(bdaCustomerFollowups.customerId, customerId))
+    .orderBy(asc(bdaCustomerFollowups.createdAt), asc(bdaCustomerFollowups.id));
+
+  if (rows.length === 0 && customer.remarks && customer.remarks.trim()) {
+    return [
+      {
+        id: `legacy-${customer.id}`,
+        customerId: customer.id,
+        authorId: customer.updatedBy || customer.createdBy,
+        authorName: customer.updaterName || customer.creatorName || 'BDA Team',
+        authorUsername: customer.updaterUsername || customer.creatorUsername || '',
+        authorRole: 'employee',
+        entryType: 'follow_up' as const,
+        note: customer.remarks.trim(),
+        followUpStatus: customer.followUpStatus,
+        nextFollowUpDate: customer.nextFollowUpDate,
+        createdAt: new Date(customer.updatedAt || customer.createdAt).toISOString(),
+        isLegacyRemark: true,
+      },
+    ];
+  }
+
+  return rows.map((r) => ({
+    ...r,
+    createdAt: r.createdAt.toISOString(),
+    isLegacyRemark: false,
+  }));
+}
+
+export async function addCustomerFollowUp(
+  customerId: string,
+  input: AddFollowUpInput,
+  user: { id: string; role: string }
+) {
+  const { access } = await assertBdaPermission(user.id, user.role);
+
+  if (!UUID_REGEX.test(customerId)) {
+    throw { status: 400, message: 'Invalid customer ID format' };
+  }
+
+  const [existing] = await db
+    .select()
+    .from(bdaCustomers)
+    .where(eq(bdaCustomers.id, customerId))
+    .limit(1);
+
+  if (!existing) {
+    throw { status: 404, message: 'Customer record not found' };
+  }
+
+  if (!canUserAddFollowUp(user, access, existing)) {
+    throw {
+      status: 403,
+      message:
+        'Forbidden: Only the assigned employee or a BDA Manager can add follow-up or progress updates for this customer.',
+    };
+  }
+
+  const trimmedNote = (input.note || '').trim();
+  if (!trimmedNote) {
+    throw { status: 422, message: 'Follow-up or progress update note is required.' };
+  }
+  if (trimmedNote.length > 4000) {
+    throw { status: 422, message: 'Update note must be 4,000 characters or fewer.' };
+  }
+
+  const entryType: FollowUpEntryType =
+    input.entryType === 'progress_update' ? 'progress_update' : 'follow_up';
+
+  const statusToApply =
+    input.followUpStatus && BDA_STATUSES.includes(input.followUpStatus as BdaStatus)
+      ? input.followUpStatus
+      : null;
+
+  const hasNextDateUpdate = input.nextFollowUpDate !== undefined;
+  const nextDateToApply =
+    hasNextDateUpdate && input.nextFollowUpDate && isValidDateYYYYMMDD(input.nextFollowUpDate)
+      ? input.nextFollowUpDate
+      : null;
+
+  if (hasNextDateUpdate && input.nextFollowUpDate && !isValidDateYYYYMMDD(input.nextFollowUpDate)) {
+    throw { status: 422, message: 'Next follow-up date must be in YYYY-MM-DD format.' };
+  }
+
+  // Check whether legacy remarks should be preserved into history before appending
+  const [{ count: existingHistoryCount }] = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(bdaCustomerFollowups)
+    .where(eq(bdaCustomerFollowups.customerId, customerId));
+
+  const shouldBackfillLegacy =
+    Number(existingHistoryCount || 0) === 0 && Boolean(existing.remarks && existing.remarks.trim());
+
+  const newEntryId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+  const effectiveStatus = statusToApply || existing.followUpStatus;
+  const effectiveNextDate = hasNextDateUpdate ? nextDateToApply : existing.nextFollowUpDate;
+
+  await neonSql.transaction((txn) => {
+    const stmts: any[] = [];
+
+    if (shouldBackfillLegacy) {
+      const legacyCreatedIso = existing.createdAt.toISOString();
+      const legacyAuthorId = existing.updatedBy || existing.createdBy;
+      stmts.push(
+        txn`
+          INSERT INTO bda_customer_followups (
+            customer_id, author_id, entry_type, note, follow_up_status, next_follow_up_date, created_at
+          )
+          VALUES (
+            ${customerId}::uuid,
+            ${legacyAuthorId}::uuid,
+            'follow_up',
+            ${existing.remarks!.trim()},
+            ${existing.followUpStatus},
+            ${existing.nextFollowUpDate}::date,
+            ${legacyCreatedIso}::timestamptz
+          )
+        `
+      );
+    }
+
+    stmts.push(
+      txn`
+        INSERT INTO bda_customer_followups (
+          id, customer_id, author_id, entry_type, note, follow_up_status, next_follow_up_date, created_at
+        )
+        VALUES (
+          ${newEntryId}::uuid,
+          ${customerId}::uuid,
+          ${user.id}::uuid,
+          ${entryType},
+          ${trimmedNote},
+          ${effectiveStatus},
+          ${effectiveNextDate}::date,
+          ${nowIso}::timestamptz
+        )
+      `
+    );
+
+    stmts.push(
+      txn`
+        UPDATE bda_customers
+        SET remarks = ${trimmedNote},
+            follow_up_status = ${effectiveStatus},
+            next_follow_up_date = ${effectiveNextDate}::date,
+            updated_by = ${user.id}::uuid,
+            updated_at = ${nowIso}::timestamptz
+        WHERE id = ${customerId}::uuid
+      `
+    );
+
+    return stmts;
+  });
+
+  const [updatedCustomer, followUps] = await Promise.all([
+    getCustomerById(customerId, user.id, user.role),
+    getCustomerFollowUps(customerId, user.id, user.role),
+  ]);
+
+  const createdEntry = followUps.find((f) => f.id === newEntryId) || followUps[followUps.length - 1];
+
+  return {
+    entry: createdEntry,
+    customer: updatedCustomer,
+    followUps,
+  };
 }
 
 export async function assignCustomer(
@@ -2352,6 +2658,26 @@ export async function confirmExcelImport(
               'round_robin',
               ${batchId}::uuid,
               ${`Excel import row ${item.row.rowNumber}`},
+              ${assignedAtIso}::timestamptz
+            )
+          `
+        );
+      }
+
+      if (item.row.remarks && item.row.remarks.trim()) {
+        stmts.push(
+          txn`
+            INSERT INTO bda_customer_followups (
+              customer_id, author_id, entry_type, note,
+              follow_up_status, next_follow_up_date, created_at
+            )
+            VALUES (
+              ${item.customerId}::uuid,
+              ${user.id}::uuid,
+              'follow_up',
+              ${item.row.remarks.trim()},
+              ${item.status},
+              ${item.nextFollowUpDate}::date,
               ${assignedAtIso}::timestamptz
             )
           `

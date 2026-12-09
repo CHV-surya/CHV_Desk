@@ -34,6 +34,13 @@ export interface BdaPermissions {
   effectivePermissions?: Record<string, boolean>;
 }
 
+export interface BdaCustomerProfilePermissions {
+  canEditCustomer: boolean;
+  canAddFollowUp: boolean;
+  canManageAssignment: boolean;
+  canDeleteCustomer: boolean;
+}
+
 export interface BdaCustomer {
   id: string;
   customerName: string;
@@ -65,6 +72,7 @@ export interface BdaCustomer {
   updaterUsername?: string | null;
   createdAt: string;
   updatedAt: string;
+  profilePermissions?: BdaCustomerProfilePermissions;
 }
 
 export interface BdaSummary {
@@ -277,6 +285,30 @@ export interface BdaAssignmentHistoryItem {
   uploadBatchId: string | null;
   notes: string | null;
   assignedAt: string;
+}
+
+export type FollowUpEntryType = 'follow_up' | 'progress_update';
+
+export interface BdaCustomerFollowUpItem {
+  id: string;
+  customerId: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorRole: string;
+  entryType: FollowUpEntryType;
+  note: string;
+  followUpStatus: BdaStatus | string | null;
+  nextFollowUpDate: string | null;
+  createdAt: string;
+  isLegacyRemark?: boolean;
+}
+
+export interface AddFollowUpPayload {
+  entryType: FollowUpEntryType;
+  note: string;
+  followUpStatus?: BdaStatus;
+  nextFollowUpDate?: string | null;
 }
 
 export type MeetingScheduleMode = 'one_time' | 'multiple_dates' | 'recurring';

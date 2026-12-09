@@ -18,7 +18,6 @@ import type {
   BdaConfigResponse,
   BdaTeamMemberConfig,
   CreateCustomerPayload,
-  UpdateCustomerPayload,
 } from '../../types/bda';
 import { BdaOverviewCards } from '../../components/bda/BdaOverviewCards';
 import { BdaExcelToolbar } from '../../components/bda/BdaExcelToolbar';
@@ -55,13 +54,15 @@ export const BdaWorkspacePage: React.FC = () => {
   const [isLoadingCustomers, setIsLoadingCustomers] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
-  // Filters & Pagination
+  // Filters, Sorting & Pagination
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [projectFilter, setProjectFilter] = useState('all');
   const [leadSourceFilter, setLeadSourceFilter] = useState('all');
   const [assignedToFilter, setAssignedToFilter] = useState('all');
+  const [sortBy, setSortBy] = useState<string>('enquiryDate');
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const [limit] = useState(20);
   const [pagination, setPagination] = useState({
@@ -73,7 +74,6 @@ export const BdaWorkspacePage: React.FC = () => {
 
   // Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [editingCustomer, setEditingCustomer] = useState<BdaCustomer | null>(null);
   const [viewingCustomer, setViewingCustomer] = useState<BdaCustomer | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
@@ -167,6 +167,8 @@ export const BdaWorkspacePage: React.FC = () => {
           permissions.canViewAllCustomers || permissions.isBdaManager
             ? assignedToFilter
             : undefined,
+        sortBy,
+        sortOrder,
         page,
         limit,
       });
@@ -190,6 +192,8 @@ export const BdaWorkspacePage: React.FC = () => {
     projectFilter,
     leadSourceFilter,
     assignedToFilter,
+    sortBy,
+    sortOrder,
     page,
     limit,
     showToast,
@@ -252,23 +256,36 @@ export const BdaWorkspacePage: React.FC = () => {
     refreshDataContext();
   };
 
-  const handleUpdateCustomer = async (data: UpdateCustomerPayload) => {
-    if (!editingCustomer) return;
-    await api.patch(`/bda/customers/${editingCustomer.id}`, data);
-    showToast('success', 'Customer record updated successfully');
-    setEditingCustomer(null);
+  const handleProfileUpdated = (updated: BdaCustomer) => {
+    setViewingCustomer(updated);
+    setCustomers((prev) => prev.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
     fetchSummary();
     fetchCustomers();
     refreshDataContext();
   };
 
-  const handleReassignCustomer = async (customerId: string, newAssigneeId: string | null) => {
+  const handleReassignCustomer = async (
+    customerId: string,
+    newAssigneeId: string | null
+  ): Promise<BdaCustomer> => {
     const updated = await api.post<BdaCustomer>(`/bda/customers/${customerId}/assign`, {
       assignedTo: newAssigneeId,
     });
     showToast('success', 'Customer assignment updated');
     setViewingCustomer(updated);
+    fetchSummary();
     fetchCustomers();
+    return updated;
+  };
+
+  const handleSortChange = (field: string) => {
+    if (sortBy === field) {
+      setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortBy(field);
+      setSortOrder('asc');
+    }
+    setPage(1);
   };
 
   const handleDeleteConfirm = async () => {
@@ -517,15 +534,16 @@ export const BdaWorkspacePage: React.FC = () => {
             onToggleSelect={handleToggleSelect}
             onToggleSelectAll={handleToggleSelectAll}
             onViewCustomer={setViewingCustomer}
-            onEditCustomer={setEditingCustomer}
             onDeleteCustomer={setDeletingCustomer}
             onAddNew={() => setIsAddModalOpen(true)}
+            canAddCustomers={permissions.canAddCustomers !== false}
             isLoading={isLoadingCustomers}
             pagination={pagination}
             onPageChange={setPage}
-            canEditCustomer={canEdit}
             canDeleteCustomer={canDelete}
-            showAssigneeBadge={Boolean(permissions.canViewAllCustomers || permissions.isBdaManager)}
+            sortBy={sortBy}
+            sortOrder={sortOrder}
+            onSortChange={handleSortChange}
           />
         </>
       )}
@@ -567,26 +585,21 @@ export const BdaWorkspacePage: React.FC = () => {
             teamMembers={teamMembers}
           />
 
-          <CustomerFormModal
-            isOpen={!!editingCustomer}
-            onClose={() => setEditingCustomer(null)}
-            onSubmit={handleUpdateCustomer}
-            initialData={editingCustomer}
-            title="Edit Customer Enquiry"
-            canAssign={Boolean(permissions.canReassignCustomers)}
-            teamMembers={teamMembers}
-          />
-
-          <CustomerDetailsModal
-            isOpen={!!viewingCustomer}
-            onClose={() => setViewingCustomer(null)}
-            customer={viewingCustomer}
-            onEdit={(cust) => setEditingCustomer(cust)}
-            canEdit={viewingCustomer ? canEdit(viewingCustomer) : false}
-            canReassign={Boolean(permissions.canReassignCustomers)}
-            teamMembers={teamMembers}
-            onReassign={handleReassignCustomer}
-          />
+          {viewingCustomer && (
+            <CustomerDetailsModal
+              key={viewingCustomer.id}
+              isOpen={true}
+              onClose={() => setViewingCustomer(null)}
+              customer={viewingCustomer}
+              onCustomerUpdated={handleProfileUpdated}
+              onDeleteCustomer={setDeletingCustomer}
+              canEditFallback={canEdit(viewingCustomer)}
+              canReassignFallback={Boolean(permissions.canReassignCustomers)}
+              canDeleteFallback={canDelete(viewingCustomer)}
+              teamMembers={teamMembers}
+              onReassign={handleReassignCustomer}
+            />
+          )}
 
           {permissions.canUploadExcel && (
             <BdaImportModal

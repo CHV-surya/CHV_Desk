@@ -92,6 +92,13 @@
       "when": 1796789216792,
       "tag": "0012_low_kingpin",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796790042335,
+      "tag": "0013_perpetual_tigra",
+      "breakpoints": true
     }
   ]
 }

@@ -757,6 +757,26 @@ export async function getMonthlyPayments(
     await initializeMonthRecords(year, month);
   }
 
+  // For current and future months, ensure deactivated/inactive employees are not included in active payroll
+  // (Closed past months remain untouched to preserve historical salary records.)
+  if (isCurrentOrFutureMonth(year, month)) {
+    await neonSql`
+      DELETE FROM monthly_employee_salaries s
+      WHERE s.year = ${year} AND s.month = ${month}
+        AND (
+          (s.employee_type = 'registered' AND (
+            s.registered_employee_id IS NULL
+            OR EXISTS (SELECT 1 FROM users u WHERE u.id = s.registered_employee_id AND u.is_active = false)
+          ))
+          OR
+          (s.employee_type = 'manual' AND (
+            s.manual_employee_id IS NULL
+            OR EXISTS (SELECT 1 FROM payment_employees pe WHERE pe.id = s.manual_employee_id AND pe.is_active = false)
+          ))
+        )
+    `;
+  }
+
   const [clientRows, salaryRows, expenseRows, summary] = await Promise.all([
     db
       .select({

@@ -18,6 +18,7 @@ import {
   CalendarDays,
   Receipt,
   FileSpreadsheet,
+  Wallet,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -59,6 +60,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({ isOpen, onClose }) =
         { name: 'Scheduler', path: '/admin/scheduler', icon: CalendarDays },
         { name: 'Tax Invoice', path: '/admin/tax-invoice', icon: Receipt },
         { name: 'Quotation', path: '/admin/quotation', icon: FileSpreadsheet },
+        { name: 'Payments', path: '/admin/payments', icon: Wallet },
       ],
     },
     {

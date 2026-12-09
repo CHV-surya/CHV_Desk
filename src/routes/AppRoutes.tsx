@@ -19,6 +19,7 @@ import { Settings } from '../pages/admin/Settings';
 import { AdminScheduler } from '../pages/admin/AdminScheduler';
 import { TaxInvoice } from '../pages/admin/TaxInvoice';
 import { Quotation } from '../pages/admin/Quotation';
+import { Payments } from '../pages/admin/Payments';
 import { LeaveApprovals } from '../pages/admin/LeaveApprovals';
 
 // Manager Pages
@@ -209,6 +210,14 @@ export const AppRoutes: React.FC = () => {
         element={
           <AdminRoute>
             <Quotation />
+          </AdminRoute>
+        }
+      />
+      <Route
+        path="/admin/payments"
+        element={
+          <AdminRoute>
+            <Payments />
           </AdminRoute>
         }
       />

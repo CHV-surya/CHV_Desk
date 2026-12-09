@@ -12,8 +12,9 @@ import {
   pgEnum,
   uniqueIndex,
   index,
+  check,
 } from 'drizzle-orm/pg-core';
-import { relations, InferSelectModel, InferInsertModel } from 'drizzle-orm';
+import { relations, sql, InferSelectModel, InferInsertModel } from 'drizzle-orm';
 
 // Enums
 export const userRoleEnum = pgEnum('user_role', ['admin', 'manager', 'employee']);
@@ -736,6 +737,215 @@ export const departmentEmployeePermissionsRelations = relations(
   })
 );
 
+// ─── ADMIN PAYMENTS & MONTHLY FINANCIAL MANAGEMENT TABLES ───
+
+// 20a. Payment Clients (Independent financial client master records)
+export const paymentClients = pgTable(
+  'payment_clients',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 255 }).notNull(),
+    defaultMonthlyPayment: numeric('default_monthly_payment', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('payment_clients_active_idx').on(table.isActive),
+    index('payment_clients_name_idx').on(table.name),
+  ]
+);
+
+// 20b. Payment Employees (Financial-only manually added employees — NO login/account/role)
+export const paymentEmployees = pgTable(
+  'payment_employees',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 255 }).notNull(),
+    defaultMonthlySalary: numeric('default_monthly_salary', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('payment_employees_active_idx').on(table.isActive),
+  ]
+);
+
+// 20c. Payment Employee Defaults (Default salary config for registered WorkTrack users)
+export const paymentEmployeeDefaults = pgTable(
+  'payment_employee_defaults',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    defaultMonthlySalary: numeric('default_monthly_salary', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('payment_emp_defaults_user_unique_idx').on(table.userId),
+  ]
+);
+
+// 20d. Monthly Client Payments (Independent monthly records preserving history)
+export const monthlyClientPayments = pgTable(
+  'monthly_client_payments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    clientId: uuid('client_id')
+      .notNull()
+      .references(() => paymentClients.id, { onDelete: 'restrict' }),
+    clientNameSnapshot: varchar('client_name_snapshot', { length: 255 }).notNull(),
+    year: integer('year').notNull(),
+    month: integer('month').notNull(), // 1 - 12
+    monthlyPayment: numeric('monthly_payment', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    pendingAmount: numeric('pending_amount', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    paidAmount: numeric('paid_amount', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('monthly_client_payments_unique_idx').on(table.clientId, table.year, table.month),
+    index('monthly_client_payments_period_idx').on(table.year, table.month),
+  ]
+);
+
+// 20e. Monthly Employee Salaries (Supports registered & manual employees with DB-level exclusivity & uniqueness)
+export const monthlyEmployeeSalaries = pgTable(
+  'monthly_employee_salaries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    registeredEmployeeId: uuid('registered_employee_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    manualEmployeeId: uuid('manual_employee_id').references(() => paymentEmployees.id, {
+      onDelete: 'restrict',
+    }),
+    employeeNameSnapshot: varchar('employee_name_snapshot', { length: 255 }).notNull(),
+    employeeType: varchar('employee_type', { length: 20 }).notNull(), // 'registered' | 'manual'
+    year: integer('year').notNull(),
+    month: integer('month').notNull(), // 1 - 12
+    salaryAmount: numeric('salary_amount', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('monthly_emp_sal_reg_unique_idx')
+      .on(table.registeredEmployeeId, table.year, table.month)
+      .where(sql`${table.registeredEmployeeId} IS NOT NULL`),
+    uniqueIndex('monthly_emp_sal_man_unique_idx')
+      .on(table.manualEmployeeId, table.year, table.month)
+      .where(sql`${table.manualEmployeeId} IS NOT NULL`),
+    check(
+      'monthly_emp_sal_exactly_one_emp_chk',
+      sql`(${table.registeredEmployeeId} IS NOT NULL AND ${table.manualEmployeeId} IS NULL) OR (${table.registeredEmployeeId} IS NULL AND ${table.manualEmployeeId} IS NOT NULL)`
+    ),
+    index('monthly_emp_sal_period_idx').on(table.year, table.month),
+  ]
+);
+
+// 20f. Payment Expense Categories (Master expense categories)
+export const paymentExpenseCategories = pgTable(
+  'payment_expense_categories',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 255 }).notNull(),
+    normalizedName: varchar('normalized_name', { length: 255 }).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('payment_expense_categories_norm_name_unique_idx').on(table.normalizedName),
+    index('payment_expense_categories_active_idx').on(table.isActive),
+  ]
+);
+
+// 20g. Monthly Expenses (Independent monthly expense amounts preserving history)
+export const monthlyExpenses = pgTable(
+  'monthly_expenses',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    expenseCategoryId: uuid('expense_category_id')
+      .notNull()
+      .references(() => paymentExpenseCategories.id, { onDelete: 'restrict' }),
+    expenseNameSnapshot: varchar('expense_name_snapshot', { length: 255 }).notNull(),
+    year: integer('year').notNull(),
+    month: integer('month').notNull(), // 1 - 12
+    amount: numeric('amount', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('monthly_expenses_unique_idx').on(table.expenseCategoryId, table.year, table.month),
+    index('monthly_expenses_period_idx').on(table.year, table.month),
+  ]
+);
+
+export const paymentClientsRelations = relations(paymentClients, ({ many }) => ({
+  monthlyPayments: many(monthlyClientPayments),
+}));
+
+export const paymentEmployeesRelations = relations(paymentEmployees, ({ many }) => ({
+  monthlySalaries: many(monthlyEmployeeSalaries),
+}));
+
+export const paymentEmployeeDefaultsRelations = relations(paymentEmployeeDefaults, ({ one }) => ({
+  user: one(users, {
+    fields: [paymentEmployeeDefaults.userId],
+    references: [users.id],
+  }),
+}));
+
+export const monthlyClientPaymentsRelations = relations(monthlyClientPayments, ({ one }) => ({
+  client: one(paymentClients, {
+    fields: [monthlyClientPayments.clientId],
+    references: [paymentClients.id],
+  }),
+}));
+
+export const monthlyEmployeeSalariesRelations = relations(monthlyEmployeeSalaries, ({ one }) => ({
+  registeredEmployee: one(users, {
+    fields: [monthlyEmployeeSalaries.registeredEmployeeId],
+    references: [users.id],
+  }),
+  manualEmployee: one(paymentEmployees, {
+    fields: [monthlyEmployeeSalaries.manualEmployeeId],
+    references: [paymentEmployees.id],
+  }),
+}));
+
+export const paymentExpenseCategoriesRelations = relations(
+  paymentExpenseCategories,
+  ({ many }) => ({
+    monthlyExpenses: many(monthlyExpenses),
+  })
+);
+
+export const monthlyExpensesRelations = relations(monthlyExpenses, ({ one }) => ({
+  category: one(paymentExpenseCategories, {
+    fields: [monthlyExpenses.expenseCategoryId],
+    references: [paymentExpenseCategories.id],
+  }),
+}));
+
 // Types
 export type User = InferSelectModel<typeof users>;
 export type NewUser = InferInsertModel<typeof users>;
@@ -802,5 +1012,26 @@ export type NewChatSetting = InferInsertModel<typeof chatSettings>;
 
 export type ChatDeletionAudit = InferSelectModel<typeof chatDeletionAudits>;
 export type NewChatDeletionAudit = InferInsertModel<typeof chatDeletionAudits>;
+
+export type PaymentClient = InferSelectModel<typeof paymentClients>;
+export type NewPaymentClient = InferInsertModel<typeof paymentClients>;
+
+export type PaymentEmployee = InferSelectModel<typeof paymentEmployees>;
+export type NewPaymentEmployee = InferInsertModel<typeof paymentEmployees>;
+
+export type PaymentEmployeeDefault = InferSelectModel<typeof paymentEmployeeDefaults>;
+export type NewPaymentEmployeeDefault = InferInsertModel<typeof paymentEmployeeDefaults>;
+
+export type MonthlyClientPayment = InferSelectModel<typeof monthlyClientPayments>;
+export type NewMonthlyClientPayment = InferInsertModel<typeof monthlyClientPayments>;
+
+export type MonthlyEmployeeSalary = InferSelectModel<typeof monthlyEmployeeSalaries>;
+export type NewMonthlyEmployeeSalary = InferInsertModel<typeof monthlyEmployeeSalaries>;
+
+export type PaymentExpenseCategory = InferSelectModel<typeof paymentExpenseCategories>;
+export type NewPaymentExpenseCategory = InferInsertModel<typeof paymentExpenseCategories>;
+
+export type MonthlyExpense = InferSelectModel<typeof monthlyExpenses>;
+export type NewMonthlyExpense = InferInsertModel<typeof monthlyExpenses>;
 
 

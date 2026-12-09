@@ -24,9 +24,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
-import { captureJoinLocation } from '../../lib/geolocation';
+import { captureAttendanceLocation } from '../../lib/geolocation';
+import { computeLiveShiftDuration, type ShiftDurationEvaluation } from '../../lib/shiftDuration';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
+import { EndShiftConfirmModal } from '../../components/activity/EndShiftConfirmModal';
 
 export const DepartmentDashboard: React.FC = () => {
   const navigate = useNavigate();
@@ -54,7 +56,11 @@ export const DepartmentDashboard: React.FC = () => {
   );
 
   const [joinStage, setJoinStage] = useState<'idle' | 'locating' | 'submitting'>('idle');
-  const [isEnding, setIsEnding] = useState(false);
+  const [endDialogOpen, setEndDialogOpen] = useState(false);
+  const [endDurationEval, setEndDurationEval] = useState<ShiftDurationEvaluation | null>(null);
+  const [endStage, setEndStage] = useState<'idle' | 'locating' | 'submitting'>('idle');
+  const [endLocationError, setEndLocationError] = useState<{ message: string; guidance: string } | null>(null);
+  const [endSubmitError, setEndSubmitError] = useState<string | null>(null);
   const [locationError, setLocationError] = useState<{ message: string; guidance: string } | null>(null);
   const [sessionFeedback, setSessionFeedback] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
@@ -64,6 +70,7 @@ export const DepartmentDashboard: React.FC = () => {
     : undefined;
 
   const isJoining = joinStage !== 'idle';
+  const isEnding = endStage !== 'idle';
 
   const handleQuickJoin = async () => {
     if (!currentUser || !activeDept || isJoining || todayActivity?.joinTime) return;
@@ -72,7 +79,7 @@ export const DepartmentDashboard: React.FC = () => {
     setJoinStage('locating');
 
     try {
-      const locResult = await captureJoinLocation();
+      const locResult = await captureAttendanceLocation();
       if (!locResult.ok) {
         setJoinStage('idle');
         setLocationError({
@@ -101,24 +108,59 @@ export const DepartmentDashboard: React.FC = () => {
     }
   };
 
-  const handleQuickEnd = async () => {
+  const handleQuickEndClick = () => {
+    if (!currentUser || !activeDept || isEnding || !todayActivity?.joinTime) return;
+    setEndLocationError(null);
+    setEndSubmitError(null);
+    setEndDurationEval(computeLiveShiftDuration(todayActivity, new Date()));
+    setEndDialogOpen(true);
+  };
+
+  const handleCancelQuickEnd = () => {
+    if (isEnding) return;
+    setEndDialogOpen(false);
+    setEndLocationError(null);
+    setEndSubmitError(null);
+  };
+
+  const handleConfirmQuickEnd = async () => {
     if (!currentUser || !activeDept || isEnding) return;
-    setIsEnding(true);
+    setEndLocationError(null);
+    setEndSubmitError(null);
     setSessionFeedback(null);
+    setEndStage('locating');
+
     try {
-      const result = await endToday(currentUser.id, activeDept.id);
-      setIsEnding(false);
+      const locResult = await captureAttendanceLocation();
+      if (!locResult.ok) {
+        setEndStage('idle');
+        setEndLocationError({
+          message: locResult.message,
+          guidance: locResult.guidance,
+        });
+        return;
+      }
+
+      setEndStage('submitting');
+      const result = await endToday(currentUser.id, activeDept.id, locResult.location);
+      setEndStage('idle');
+
+      if (!result.success) {
+        setEndSubmitError(result.message);
+        return;
+      }
+
+      setEndDialogOpen(false);
+      setEndLocationError(null);
+      setEndSubmitError(null);
       setSessionFeedback({
         text: result.message,
-        type: result.success ? 'success' : 'error',
+        type: 'success',
       });
       setTimeout(() => setSessionFeedback(null), 4000);
     } catch (err: any) {
-      setIsEnding(false);
-      setSessionFeedback({
-        text: err?.message || 'Failed to clock out.',
-        type: 'error',
-      });
+      setEndStage('idle');
+      setEndSubmitError(err?.message || 'Failed to clock out.');
     }
   };
 
@@ -392,10 +434,16 @@ export const DepartmentDashboard: React.FC = () => {
                 size="md"
                 disabled={isEnding}
                 isLoading={isEnding}
-                onClick={handleQuickEnd}
+                onClick={handleQuickEndClick}
                 icon={<LogOut className="w-4 h-4" />}
               >
-                {todayActivity.endTime ? 'Update END Time' : 'END Work Session'}
+                {endStage === 'locating'
+                  ? 'Capturing location...'
+                  : endStage === 'submitting'
+                    ? 'Ending shift...'
+                    : todayActivity.endTime
+                      ? 'Update END Time'
+                      : 'END Work Session'}
               </Button>
             )}
 
@@ -452,6 +500,17 @@ export const DepartmentDashboard: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* 8-Hour Shift Confirmation & END Location Modal */}
+      <EndShiftConfirmModal
+        isOpen={endDialogOpen}
+        duration={endDurationEval}
+        stage={endStage}
+        locationError={endLocationError}
+        submitError={endSubmitError}
+        onCancel={handleCancelQuickEnd}
+        onConfirm={handleConfirmQuickEnd}
+      />
 
       {/* Department Projects Section */}
       <div className="glass-card rounded-2xl overflow-hidden">

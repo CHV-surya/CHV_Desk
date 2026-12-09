@@ -8,9 +8,11 @@ import {
 } from '../../lib/geolocation';
 
 export interface LocationDetailRecord {
+  locationType?: 'JOIN' | 'END';
   employeeName: string;
   departmentLabel: string;
   date: string;
+  actionTime?: string | null;
   joinTime?: string | null;
   latitude?: number | null;
   longitude?: number | null;
@@ -44,19 +46,32 @@ export const LocationDetailModal: React.FC<LocationDetailModalProps> = ({
     ? `https://www.google.com/maps?q=${encodeURIComponent(`${record.latitude},${record.longitude}`)}`
     : null;
 
+  const isEnd = record.locationType === 'END';
+  const displayTime = record.actionTime ?? record.joinTime ?? null;
+  const modalTitle = isEnd ? 'END Attendance Location' : 'JOIN Attendance Location';
+  const timeSubtitle = displayTime
+    ? isEnd
+      ? ` • Ended at ${displayTime}`
+      : ` • Joined at ${displayTime}`
+    : '';
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="JOIN Attendance Location"
-      subtitle={`${record.date}${record.joinTime ? ` • Joined at ${record.joinTime}` : ''}`}
+      title={modalTitle}
+      subtitle={`${record.date}${timeSubtitle}`}
       maxWidth="md"
     >
       <div className="space-y-4">
         {/* Employee & Department Header */}
         <div className="flex items-center justify-between gap-3 p-4 bg-slate-50/90 border border-slate-200/80 rounded-xl">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-sm flex-shrink-0 shadow-sm">
+            <div
+              className={`w-10 h-10 rounded-xl text-white flex items-center justify-center font-bold text-sm flex-shrink-0 shadow-sm ${
+                isEnd ? 'bg-purple-600' : 'bg-blue-600'
+              }`}
+            >
               {record.employeeName.charAt(0)}
             </div>
             <div className="min-w-0">

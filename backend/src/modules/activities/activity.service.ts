@@ -4,11 +4,45 @@ import { eq, and, sql, desc, or, inArray } from 'drizzle-orm';
 import { getTodayDateString, calculateWorkingDuration, formatTime12h } from '../../utils/date.js';
 import { reverseGeocodeCoordinates } from '../../utils/geocode.js';
 
-export interface JoinLocationInput {
+export interface AttendanceLocationInput {
   latitude: number;
   longitude: number;
   locationAccuracy: number;
   locationCapturedAt?: string;
+}
+
+export type JoinLocationInput = AttendanceLocationInput;
+
+function assertValidAttendanceLocation(location: AttendanceLocationInput | undefined): void {
+  if (
+    !location ||
+    typeof location.latitude !== 'number' ||
+    typeof location.longitude !== 'number' ||
+    typeof location.locationAccuracy !== 'number' ||
+    !Number.isFinite(location.latitude) ||
+    !Number.isFinite(location.longitude) ||
+    !Number.isFinite(location.locationAccuracy) ||
+    location.latitude < -90 ||
+    location.latitude > 90 ||
+    location.longitude < -180 ||
+    location.longitude > 180 ||
+    location.locationAccuracy < 0
+  ) {
+    throw {
+      status: 422,
+      message: 'Valid location coordinates are required to mark attendance.',
+    };
+  }
+}
+
+function resolveCapturedTimestamp(locationCapturedAt: string | undefined, now: Date): Date {
+  if (locationCapturedAt) {
+    const parsed = new Date(locationCapturedAt);
+    if (!isNaN(parsed.getTime()) && Math.abs(now.getTime() - parsed.getTime()) <= 10 * 60 * 1000) {
+      return parsed;
+    }
+  }
+  return now;
 }
 
 export interface ActivityFilters {
@@ -122,6 +156,12 @@ export async function listActivities(filters: ActivityFilters) {
       locationCapturedAt: dailyActivities.locationCapturedAt,
       locationLabel: dailyActivities.locationLabel,
       locationAddress: dailyActivities.locationAddress,
+      endLatitude: dailyActivities.endLatitude,
+      endLongitude: dailyActivities.endLongitude,
+      endLocationAccuracy: dailyActivities.endLocationAccuracy,
+      endLocationCapturedAt: dailyActivities.endLocationCapturedAt,
+      endLocationLabel: dailyActivities.endLocationLabel,
+      endLocationAddress: dailyActivities.endLocationAddress,
       createdAt: dailyActivities.createdAt,
       updatedAt: dailyActivities.updatedAt,
     })
@@ -164,6 +204,12 @@ export async function listActivities(filters: ActivityFilters) {
             locationCapturedAt: r.locationCapturedAt?.toISOString() ?? null,
             locationLabel: r.locationLabel ?? null,
             locationAddress: r.locationAddress ?? null,
+            endLatitude: r.endLatitude ?? null,
+            endLongitude: r.endLongitude ?? null,
+            endLocationAccuracy: r.endLocationAccuracy ?? null,
+            endLocationCapturedAt: r.endLocationCapturedAt?.toISOString() ?? null,
+            endLocationLabel: r.endLocationLabel ?? null,
+            endLocationAddress: r.endLocationAddress ?? null,
           }
         : {}),
     };
@@ -272,27 +318,9 @@ export async function getTodayActivityForEmployee(employeeId: string, department
 export async function joinToday(
   employeeId: string,
   departmentId: string,
-  location: JoinLocationInput
+  location: AttendanceLocationInput
 ) {
-  if (
-    !location ||
-    typeof location.latitude !== 'number' ||
-    typeof location.longitude !== 'number' ||
-    typeof location.locationAccuracy !== 'number' ||
-    !Number.isFinite(location.latitude) ||
-    !Number.isFinite(location.longitude) ||
-    !Number.isFinite(location.locationAccuracy) ||
-    location.latitude < -90 ||
-    location.latitude > 90 ||
-    location.longitude < -180 ||
-    location.longitude > 180 ||
-    location.locationAccuracy < 0
-  ) {
-    throw {
-      status: 422,
-      message: 'Valid location coordinates are required to mark attendance.',
-    };
-  }
+  assertValidAttendanceLocation(location);
 
   const today = getTodayDateString();
   const now = new Date();
@@ -338,13 +366,7 @@ export async function joinToday(
   }
 
   // Validate locationCapturedAt within a sensible ±10 minute window of server time, else default to server time
-  let capturedAt = now;
-  if (location.locationCapturedAt) {
-    const parsed = new Date(location.locationCapturedAt);
-    if (!isNaN(parsed.getTime()) && Math.abs(now.getTime() - parsed.getTime()) <= 10 * 60 * 1000) {
-      capturedAt = parsed;
-    }
-  }
+  const capturedAt = resolveCapturedTimestamp(location.locationCapturedAt, now);
 
   // Best-effort reverse geocoding; never blocks or fails JOIN
   const geocoded = await reverseGeocodeCoordinates(location.latitude, location.longitude);
@@ -395,7 +417,13 @@ export async function joinToday(
   return getTodayActivityForEmployee(employeeId);
 }
 
-export async function endToday(employeeId: string, departmentId?: string) {
+export async function endToday(
+  employeeId: string,
+  departmentId: string | undefined,
+  location: AttendanceLocationInput
+) {
+  assertValidAttendanceLocation(location);
+
   const today = getTodayDateString();
   const now = new Date();
 
@@ -442,15 +470,27 @@ export async function endToday(employeeId: string, departmentId?: string) {
     };
   }
 
+  const capturedAt = resolveCapturedTimestamp(location.locationCapturedAt, now);
+
+  // Best-effort reverse geocoding for END location; never blocks or fails END
+  const geocoded = await reverseGeocodeCoordinates(location.latitude, location.longitude);
+
   // Calculate working minutes from joinTime to current end timestamp
   const duration = calculateWorkingDuration(existing.joinTime, now, 'completed');
 
+  // Update END fields only — strictly preserves JOIN location columns and notes
   await db
     .update(dailyActivities)
     .set({
       endTime: now,
       status: 'completed',
       workingMinutes: duration.minutes,
+      endLatitude: location.latitude,
+      endLongitude: location.longitude,
+      endLocationAccuracy: location.locationAccuracy,
+      endLocationCapturedAt: capturedAt,
+      endLocationLabel: geocoded.label,
+      endLocationAddress: geocoded.address,
       updatedAt: now,
     })
     .where(eq(dailyActivities.id, existing.id));

@@ -31,11 +31,11 @@ export const DailyActivityTrackerPage: React.FC = () => {
     return joinToday(currentUser.id, activeDept.id, location);
   };
 
-  const handleEnd = () => {
+  const handleEnd = (location: CapturedLocation) => {
     if (!currentUser || !activeDept) {
       return { success: false, message: 'Missing user or department.' };
     }
-    return endToday(currentUser.id, activeDept.id);
+    return endToday(currentUser.id, activeDept.id, location);
   };
 
   const handleSaveNotes = (notes: string) => {

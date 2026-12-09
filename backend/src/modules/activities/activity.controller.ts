@@ -72,10 +72,15 @@ export async function join(req: Request, res: Response, next: NextFunction): Pro
 
 export async function end(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { departmentId } = req.body;
+    const { departmentId, latitude, longitude, locationAccuracy, locationCapturedAt } = req.body;
     const userId = req.user!.userId;
 
-    const activity = await activityService.endToday(userId, departmentId);
+    const activity = await activityService.endToday(userId, departmentId, {
+      latitude,
+      longitude,
+      locationAccuracy,
+      locationCapturedAt,
+    });
     sendSuccess(res, activity, 'Session clocked out. Working duration recorded.');
   } catch (error: any) {
     if (error.status) {

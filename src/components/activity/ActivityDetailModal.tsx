@@ -24,15 +24,30 @@ export const ActivityDetailModal: React.FC<ActivityDetailModalProps> = ({
 }) => {
   if (!activity) return null;
 
-  const hasCoords =
+  const hasJoinCoords =
     typeof activity.latitude === 'number' &&
     typeof activity.longitude === 'number' &&
     Number.isFinite(activity.latitude) &&
     Number.isFinite(activity.longitude);
 
-  const compactLabel = getDisplayLocationLabel(activity);
-  const mapsUrl = hasCoords
+  const joinCompactLabel = getDisplayLocationLabel(activity);
+  const joinMapsUrl = hasJoinCoords
     ? `https://www.google.com/maps?q=${encodeURIComponent(`${activity.latitude},${activity.longitude}`)}`
+    : null;
+
+  const hasEndCoords =
+    typeof activity.endLatitude === 'number' &&
+    typeof activity.endLongitude === 'number' &&
+    Number.isFinite(activity.endLatitude) &&
+    Number.isFinite(activity.endLongitude);
+
+  const endCompactLabel = getDisplayLocationLabel({
+    latitude: activity.endLatitude,
+    longitude: activity.endLongitude,
+    locationLabel: activity.endLocationLabel,
+  });
+  const endMapsUrl = hasEndCoords
+    ? `https://www.google.com/maps?q=${encodeURIComponent(`${activity.endLatitude},${activity.endLongitude}`)}`
     : null;
 
   return (
@@ -92,64 +107,126 @@ export const ActivityDetailModal: React.FC<ActivityDetailModalProps> = ({
           </div>
         </div>
 
-        {/* Captured JOIN Location (Admin view only) */}
+        {/* Captured JOIN & END Locations (Admin view only) */}
         {showLocation && (
-          <div className="p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h5 className="text-xs sm:text-[13px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-blue-600" />
-                JOIN Attendance Location
-              </h5>
-              {mapsUrl && (
-                <a
-                  href={mapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-800"
-                >
-                  <span>Open Map</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+          <div className="space-y-3">
+            {/* JOIN Location */}
+            <div className="p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h5 className="text-xs sm:text-[13px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-blue-600" />
+                  JOIN Attendance Location
+                </h5>
+                {joinMapsUrl && (
+                  <a
+                    href={joinMapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 hover:text-blue-800"
+                  >
+                    <span>Open Map</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+
+              {hasJoinCoords ? (
+                <div className="space-y-1.5 text-xs">
+                  {joinCompactLabel && (
+                    <p className="text-sm font-bold text-slate-900">{joinCompactLabel}</p>
+                  )}
+                  {activity.locationAddress && (
+                    <p className="text-slate-600 leading-relaxed">{activity.locationAddress}</p>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 font-mono text-slate-700">
+                    <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                      <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                        Latitude
+                      </span>
+                      <span className="font-bold">{activity.latitude!.toFixed(6)}</span>
+                    </div>
+                    <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                      <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                        Longitude
+                      </span>
+                      <span className="font-bold">{activity.longitude!.toFixed(6)}</span>
+                    </div>
+                    <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                      <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                        Accuracy
+                      </span>
+                      <span className="font-bold text-emerald-700">
+                        {formatAccuracyMeters(activity.locationAccuracy)}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 font-mono pt-0.5">
+                    Captured: {formatLocationCapturedAtIST(activity.locationCapturedAt)}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400 italic">Not recorded</p>
               )}
             </div>
 
-            {hasCoords ? (
-              <div className="space-y-1.5 text-xs">
-                {compactLabel && (
-                  <p className="text-sm font-bold text-slate-900">{compactLabel}</p>
+            {/* END Location */}
+            <div className="p-4 bg-slate-50/80 border border-slate-200/80 rounded-xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h5 className="text-xs sm:text-[13px] font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-purple-600" />
+                  END Attendance Location
+                </h5>
+                {endMapsUrl && (
+                  <a
+                    href={endMapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-bold text-purple-600 hover:text-purple-800"
+                  >
+                    <span>Open Map</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 )}
-                {activity.locationAddress && (
-                  <p className="text-slate-600 leading-relaxed">{activity.locationAddress}</p>
-                )}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 font-mono text-slate-700">
-                  <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
-                    <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
-                      Latitude
-                    </span>
-                    <span className="font-bold">{activity.latitude!.toFixed(6)}</span>
-                  </div>
-                  <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
-                    <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
-                      Longitude
-                    </span>
-                    <span className="font-bold">{activity.longitude!.toFixed(6)}</span>
-                  </div>
-                  <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
-                    <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
-                      Accuracy
-                    </span>
-                    <span className="font-bold text-emerald-700">
-                      {formatAccuracyMeters(activity.locationAccuracy)}
-                    </span>
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500 font-mono pt-0.5">
-                  Captured: {formatLocationCapturedAtIST(activity.locationCapturedAt)}
-                </p>
               </div>
-            ) : (
-              <p className="text-xs text-slate-400 italic">Not recorded</p>
-            )}
+
+              {hasEndCoords ? (
+                <div className="space-y-1.5 text-xs">
+                  {endCompactLabel && (
+                    <p className="text-sm font-bold text-slate-900">{endCompactLabel}</p>
+                  )}
+                  {activity.endLocationAddress && (
+                    <p className="text-slate-600 leading-relaxed">{activity.endLocationAddress}</p>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 font-mono text-slate-700">
+                    <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                      <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                        Latitude
+                      </span>
+                      <span className="font-bold">{activity.endLatitude!.toFixed(6)}</span>
+                    </div>
+                    <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                      <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                        Longitude
+                      </span>
+                      <span className="font-bold">{activity.endLongitude!.toFixed(6)}</span>
+                    </div>
+                    <div className="bg-white border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                      <span className="text-[10px] font-sans font-bold text-slate-400 uppercase block">
+                        Accuracy
+                      </span>
+                      <span className="font-bold text-emerald-700">
+                        {formatAccuracyMeters(activity.endLocationAccuracy)}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 font-mono pt-0.5">
+                    Captured: {formatLocationCapturedAtIST(activity.endLocationCapturedAt)}
+                  </p>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400 italic">Not recorded</p>
+              )}
+            </div>
           </div>
         )}
 

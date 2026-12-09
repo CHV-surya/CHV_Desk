@@ -22,6 +22,7 @@ import bdaRoutes from './modules/bda/bda.routes.js';
 import chatRoutes from './modules/chat/chat.routes.js';
 import chatAdminRoutes from './modules/chat/chat-admin.routes.js';
 import leaveRoutes from './modules/leaves/leave.routes.js';
+import departmentAccessRoutes from './modules/department-access/department-access.routes.js';
 
 export function createApp(): Express {
   const app = express();
@@ -81,6 +82,7 @@ export function createApp(): Express {
   app.use('/api/chat', chatRoutes);
   app.use('/api/admin/chat', chatAdminRoutes);
   app.use('/api/leaves', leaveRoutes);
+  app.use('/api/department-access', departmentAccessRoutes);
   app.use('/api/admin/retention', retentionRoutes);
   app.use('/api/cron', cronRoutes);
 

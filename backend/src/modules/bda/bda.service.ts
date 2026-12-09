@@ -27,9 +27,12 @@ import {
   type DuplicateCandidate,
   type DuplicateMatchInfo,
   type RotationEmployee,
-  type DistributionCount,
-  type ParsedExcelRow,
 } from './bda.helpers.js';
+import { BDA_PERMISSIONS } from '../department-access/permission.catalog.js';
+import {
+  resolveUserBdaAccess,
+  type EffectiveDepartmentAccess,
+} from '../department-access/department-access.service.js';
 
 export { BDA_STATUSES, type BdaStatus };
 
@@ -90,12 +93,56 @@ export async function assertBdaLeadAccess(userId: string, userRole: string): Pro
 }
 
 /**
- * Enforces BDA Manager privileges (e.g. Sanjay and Navya).
- * Admin and regular BDA employees are rejected with 403.
+ * Resolves and enforces a specific BDA department-scoped permission on the backend.
+ * Always rejects Admin (meeting-only for lead data) and non-BDA users.
  */
-export async function assertBdaManagerAccess(userId: string, userRole: string): Promise<string> {
+async function assertBdaPermission(
+  userId: string,
+  userRole: string,
+  permissionKey?: string,
+  deniedMessage?: string
+): Promise<{ bdaDeptId: string; access: EffectiveDepartmentAccess }> {
   const bdaDeptId = await assertBdaLeadAccess(userId, userRole);
-  if (userRole !== 'manager') {
+  const access = await resolveUserBdaAccess(
+    userId,
+    userRole as 'admin' | 'manager' | 'employee'
+  );
+
+  if (!access || !access.isMember) {
+    throw {
+      status: 403,
+      message: 'Forbidden: You do not have access to the BDA department workspace',
+    };
+  }
+
+  if (permissionKey && !access.permissions[permissionKey]) {
+    throw {
+      status: 403,
+      message:
+        deniedMessage ||
+        'Forbidden: You do not have the required BDA permission for this action.',
+    };
+  }
+
+  return { bdaDeptId, access };
+}
+
+/**
+ * Enforces BDA Manager privileges (Global BDA Manager or promoted BDA Department Manager
+ * with the required delegated permission).
+ */
+export async function assertBdaManagerAccess(
+  userId: string,
+  userRole: string,
+  requiredPermissionKey?: string
+): Promise<string> {
+  const { bdaDeptId, access } = await assertBdaPermission(
+    userId,
+    userRole,
+    requiredPermissionKey,
+    'Forbidden: BDA Manager privileges or delegated permission are required for this action'
+  );
+  if (!requiredPermissionKey && !access.isDepartmentManager) {
     throw {
       status: 403,
       message: 'Forbidden: BDA Manager privileges are required for this action',
@@ -106,9 +153,9 @@ export async function assertBdaManagerAccess(userId: string, userRole: string): 
 
 /**
  * Enforces BDA Access Management privileges:
- * - Admin: ALLOWED (can add/remove BDA employee access & manage BDA member permissions without accessing customer leads)
- * - BDA Manager (role === 'manager' assigned to BDA department): ALLOWED
- * - Regular BDA employees & non-BDA managers: DENIED (403)
+ * - Admin: ALLOWED (can add/remove BDA employee access without accessing customer leads)
+ * - Global BDA Manager or delegated BDA member with `bda.access.manage`: ALLOWED
+ * - Regular BDA employees without `bda.access.manage` & non-BDA managers: DENIED (403)
  */
 export async function assertBdaAccessManagementPermission(
   userId: string,
@@ -117,7 +164,13 @@ export async function assertBdaAccessManagementPermission(
   if (userRole === 'admin') {
     return getBdaDepartmentId();
   }
-  return assertBdaManagerAccess(userId, userRole);
+  const { bdaDeptId } = await assertBdaPermission(
+    userId,
+    userRole,
+    BDA_PERMISSIONS.ACCESS_MANAGE,
+    'Forbidden: You do not have permission to manage BDA team access.'
+  );
+  return bdaDeptId;
 }
 
 interface BdaMemberRecord {
@@ -291,21 +344,18 @@ async function getNextRoundRobinStartIndex(rotation: RotationEmployee[]): Promis
 
 /**
  * Checks whether a BDA member is authorized to upload Excel files.
+ * Honors explicit department_employee_permissions (with legacy bda_assignment_configs fallback).
  */
 export async function assertBdaUploadAccess(userId: string, userRole: string): Promise<void> {
-  await assertBdaLeadAccess(userId, userRole);
-
   const members = await getActiveBdaMembers();
-  const configMap = await ensureBdaMemberConfigs(members);
-  const cfg = configMap.get(userId);
+  await ensureBdaMemberConfigs(members);
 
-  if (!cfg || !cfg.canUploadExcel) {
-    throw {
-      status: 403,
-      message:
-        'Forbidden: You are not authorized to upload customer Excel files. Contact the BDA Manager.',
-    };
-  }
+  await assertBdaPermission(
+    userId,
+    userRole,
+    BDA_PERMISSIONS.EXCEL_IMPORT,
+    'Forbidden: You are not authorized to upload customer Excel files. Contact the BDA Manager.'
+  );
 }
 
 /**
@@ -313,48 +363,90 @@ export async function assertBdaUploadAccess(userId: string, userRole: string): P
  */
 export async function getBdaPermissions(userId: string, userRole: string) {
   if (userRole === 'admin') {
+    const bdaDeptId = await getBdaDepartmentId().catch(() => null);
     return {
       canAccessEnquiries: false,
+      canViewAllCustomers: false,
+      canAddCustomers: false,
+      canEditCustomers: false,
+      canDeleteCustomers: false,
       canAccessMeetings: true,
+      canCreateMeetings: true,
+      canManageMeetings: false,
       canUploadExcel: false,
+      canExportExcel: false,
+      canReviewDuplicates: false,
       canManageConfig: false,
       canManageAccess: true,
       canAssignCustomers: false,
+      canReassignCustomers: false,
       isBdaManager: false,
       isAdminMeetingOnly: true,
+      departmentRole: 'employee' as const,
+      bdaDepartmentId: bdaDeptId,
+      effectivePermissions: {} as Record<string, boolean>,
     };
   }
 
   // Must be in BDA department
-  await assertBdaLeadAccess(userId, userRole);
+  const bdaDeptId = await assertBdaLeadAccess(userId, userRole);
 
+  // Ensure legacy BDA member configs are initialized (preserves Naveen's default upload flag)
   const members = await getActiveBdaMembers();
-  const configMap = await ensureBdaMemberConfigs(members);
-  const myCfg = configMap.get(userId);
+  await ensureBdaMemberConfigs(members);
 
-  const isBdaManager = userRole === 'manager';
-  const canUploadExcel = Boolean(myCfg?.canUploadExcel);
+  const access = await resolveUserBdaAccess(
+    userId,
+    userRole as 'admin' | 'manager' | 'employee'
+  );
+  const p = access?.permissions ?? {};
+
+  const canViewAllCustomers = Boolean(p[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]);
+  const canAddCustomers = Boolean(p[BDA_PERMISSIONS.CUSTOMERS_ADD]);
+  const canEditCustomers = Boolean(p[BDA_PERMISSIONS.CUSTOMERS_EDIT]);
+  const canDeleteCustomers = Boolean(p[BDA_PERMISSIONS.CUSTOMERS_DELETE]);
+  const canUploadExcel = Boolean(p[BDA_PERMISSIONS.EXCEL_IMPORT]);
+  const canExportExcel = Boolean(p[BDA_PERMISSIONS.EXCEL_EXPORT]);
+  const canReviewDuplicates = Boolean(p[BDA_PERMISSIONS.DUPLICATES_REVIEW]);
+  const canReassignCustomers = Boolean(p[BDA_PERMISSIONS.ASSIGNMENTS_MANAGE]);
+  const canManageConfig = Boolean(p[BDA_PERMISSIONS.ROTATION_CONFIGURE]);
+  const canManageAccess = Boolean(p[BDA_PERMISSIONS.ACCESS_MANAGE]);
+  const canAccessMeetings = Boolean(p[BDA_PERMISSIONS.MEETINGS_VIEW]);
+  const canCreateMeetings = Boolean(p[BDA_PERMISSIONS.MEETINGS_CREATE]);
+  const canManageMeetings = Boolean(p[BDA_PERMISSIONS.MEETINGS_MANAGE]);
 
   return {
     canAccessEnquiries: true,
-    canAccessMeetings: true,
+    canViewAllCustomers,
+    canAddCustomers,
+    canEditCustomers,
+    canDeleteCustomers,
+    canAccessMeetings,
+    canCreateMeetings,
+    canManageMeetings,
     canUploadExcel,
-    canManageConfig: isBdaManager,
-    canManageAccess: isBdaManager,
-    canAssignCustomers: isBdaManager || canUploadExcel,
-    isBdaManager,
+    canExportExcel,
+    canReviewDuplicates,
+    canManageConfig,
+    canManageAccess,
+    canAssignCustomers: canReassignCustomers || canUploadExcel,
+    canReassignCustomers,
+    isBdaManager: Boolean(access?.isDepartmentManager),
     isAdminMeetingOnly: false,
+    departmentRole: access?.departmentRole ?? 'employee',
+    bdaDepartmentId: bdaDeptId,
+    effectivePermissions: p,
   };
 }
 
 /**
  * Visibility filter for BDA customer records:
- * - BDA Manager (e.g. Sanjay, Navya): sees ALL BDA customer records.
- * - BDA Employee (e.g. Aswini, Mahalakshmi, Vilmugre, Naveen): sees ONLY records assigned to them
+ * - Users with `bda.customers.view_all` (Sanjay, Navya, or delegated employee/dept-manager): sees ALL BDA customer records.
+ * - Other BDA Employees (e.g. Aswini, Mahalakshmi, Vilmugre, Naveen): sees ONLY records assigned to them
  *   (or legacy unassigned records they created themselves).
  */
-function buildCustomerVisibilityCondition(userId: string, userRole: string) {
-  if (userRole === 'manager') {
+function buildCustomerVisibilityCondition(userId: string, canViewAll: boolean) {
+  if (canViewAll) {
     return undefined;
   }
   return or(
@@ -367,11 +459,11 @@ function buildCustomerVisibilityCondition(userId: string, userRole: string) {
  * Checks whether a BDA user can view/edit a specific customer record.
  */
 export function canUserAccessCustomerRecord(
-  user: { id: string; role: string },
+  user: { id: string; role: string; canViewAll?: boolean },
   customer: { assignedTo: string | null; createdBy: string }
 ): boolean {
   if (user.role === 'admin') return false;
-  if (user.role === 'manager') return true;
+  if (user.role === 'manager' || user.canViewAll) return true;
   if (customer.assignedTo) {
     return customer.assignedTo === user.id;
   }
@@ -381,9 +473,12 @@ export function canUserAccessCustomerRecord(
 // ─── SUMMARY & PROJECTS ───
 
 export async function getBdaSummary(userId: string, userRole: string) {
-  await assertBdaLeadAccess(userId, userRole);
+  const { access } = await assertBdaPermission(userId, userRole);
 
-  const visibilityCondition = buildCustomerVisibilityCondition(userId, userRole);
+  const visibilityCondition = buildCustomerVisibilityCondition(
+    userId,
+    Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL])
+  );
 
   const [row] = await db
     .select({
@@ -457,7 +552,7 @@ export async function listCustomers(
   userRole: string,
   params: ListCustomersParams
 ) {
-  await assertBdaLeadAccess(userId, userRole);
+  const { access } = await assertBdaPermission(userId, userRole);
 
   const page = Math.max(1, Number(params.page) || 1);
   const limit = Math.min(100, Math.max(1, Number(params.limit) || 20));
@@ -465,7 +560,10 @@ export async function listCustomers(
 
   const conditions: any[] = [];
 
-  const visibilityCondition = buildCustomerVisibilityCondition(userId, userRole);
+  const visibilityCondition = buildCustomerVisibilityCondition(
+    userId,
+    Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL])
+  );
   if (visibilityCondition) {
     conditions.push(visibilityCondition);
   } else if (params.assignedTo && params.assignedTo !== 'all') {
@@ -598,7 +696,7 @@ export async function listCustomers(
 }
 
 export async function getCustomerById(customerId: string, userId: string, userRole: string) {
-  await assertBdaLeadAccess(userId, userRole);
+  const { access } = await assertBdaPermission(userId, userRole);
 
   if (!UUID_REGEX.test(customerId)) {
     throw { status: 400, message: 'Invalid customer ID format' };
@@ -667,7 +765,11 @@ export async function getCustomerById(customerId: string, userId: string, userRo
 
   if (
     !canUserAccessCustomerRecord(
-      { id: userId, role: userRole },
+      {
+        id: userId,
+        role: userRole,
+        canViewAll: Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]),
+      },
       { assignedTo: customer.assignedTo, createdBy: customer.createdBy }
     )
   ) {
@@ -760,7 +862,12 @@ export async function createCustomer(
   userId: string,
   userRole: string
 ) {
-  await assertBdaLeadAccess(userId, userRole);
+  const { access } = await assertBdaPermission(
+    userId,
+    userRole,
+    BDA_PERMISSIONS.CUSTOMERS_ADD,
+    'Forbidden: You do not have permission to add BDA customer enquiries.'
+  );
 
   const trimmedName = input.customerName.trim();
   const trimmedPhone = input.phoneNumber.trim();
@@ -801,6 +908,17 @@ export async function createCustomer(
     };
   }
 
+  if (
+    dupResult.classification === 'potential_match' &&
+    input.allowPotentialDuplicate &&
+    !access.permissions[BDA_PERMISSIONS.DUPLICATES_REVIEW]
+  ) {
+    throw {
+      status: 403,
+      message: 'Forbidden: You do not have permission to override potential duplicate matches.',
+    };
+  }
+
   if (input.projectId) {
     const [existingProject] = await db
       .select({ id: projects.id })
@@ -831,7 +949,7 @@ export async function createCustomer(
       throw { status: 400, message: 'Selected assignee must be an active BDA department member' };
     }
     targetAssigneeId = input.assignedTo;
-  } else if (userRole === 'manager' && input.assignedTo === null) {
+  } else if (perms.canReassignCustomers && input.assignedTo === null) {
     targetAssigneeId = null;
   }
 
@@ -899,7 +1017,12 @@ export async function updateCustomer(
   input: UpdateCustomerInput,
   user: { id: string; role: string }
 ) {
-  await assertBdaLeadAccess(user.id, user.role);
+  const { access } = await assertBdaPermission(
+    user.id,
+    user.role,
+    BDA_PERMISSIONS.CUSTOMERS_EDIT,
+    'Forbidden: You do not have permission to edit BDA customer records.'
+  );
 
   if (!UUID_REGEX.test(customerId)) {
     throw { status: 400, message: 'Invalid customer ID format' };
@@ -915,7 +1038,15 @@ export async function updateCustomer(
     throw { status: 404, message: 'Customer record not found' };
   }
 
-  if (!canUserAccessCustomerRecord(user, existing)) {
+  if (
+    !canUserAccessCustomerRecord(
+      {
+        ...user,
+        canViewAll: Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]),
+      },
+      existing
+    )
+  ) {
     throw {
       status: 403,
       message: 'Forbidden: You do not have permission to modify this customer record',
@@ -972,10 +1103,10 @@ export async function updateCustomer(
   let newAssigneeId: string | null = existing.assignedTo;
 
   if (input.assignedTo !== undefined && input.assignedTo !== existing.assignedTo) {
-    if (user.role !== 'manager') {
+    if (!access.permissions[BDA_PERMISSIONS.ASSIGNMENTS_MANAGE]) {
       throw {
         status: 403,
-        message: 'Forbidden: Only BDA Managers can reassign customer records',
+        message: 'Forbidden: You do not have permission to reassign customer records',
       };
     }
 
@@ -1020,7 +1151,7 @@ export async function assignCustomer(
   managerUserId: string,
   userRole: string
 ) {
-  await assertBdaManagerAccess(managerUserId, userRole);
+  await assertBdaManagerAccess(managerUserId, userRole, BDA_PERMISSIONS.ASSIGNMENTS_MANAGE);
 
   if (!UUID_REGEX.test(customerId)) {
     throw { status: 400, message: 'Invalid customer ID format' };
@@ -1122,7 +1253,12 @@ export async function deleteCustomer(
   customerId: string,
   user: { id: string; role: string }
 ) {
-  await assertBdaLeadAccess(user.id, user.role);
+  const { access } = await assertBdaPermission(
+    user.id,
+    user.role,
+    BDA_PERMISSIONS.CUSTOMERS_DELETE,
+    'Forbidden: You do not have permission to delete BDA customer records.'
+  );
 
   if (!UUID_REGEX.test(customerId)) {
     throw { status: 400, message: 'Invalid customer ID format' };
@@ -1138,7 +1274,15 @@ export async function deleteCustomer(
     throw { status: 404, message: 'Customer record not found' };
   }
 
-  if (!canUserAccessCustomerRecord(user, existing)) {
+  if (
+    !canUserAccessCustomerRecord(
+      {
+        ...user,
+        canViewAll: Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]),
+      },
+      existing
+    )
+  ) {
     throw {
       status: 403,
       message: 'Forbidden: You do not have permission to delete this customer record',
@@ -1205,7 +1349,11 @@ export async function updateBdaAssignmentConfig(
     canUploadExcel: boolean;
   }>
 ) {
-  await assertBdaManagerAccess(managerUserId, userRole);
+  const bdaDeptId = await assertBdaManagerAccess(
+    managerUserId,
+    userRole,
+    BDA_PERMISSIONS.ROTATION_CONFIGURE
+  );
 
   const members = await getActiveBdaMembers();
   const validMemberIds = new Set(members.map((m) => m.id));
@@ -1221,8 +1369,8 @@ export async function updateBdaAssignmentConfig(
 
   const nowIso = new Date().toISOString();
 
-  await neonSql.transaction((txn) =>
-    entries.map((entry) =>
+  await neonSql.transaction((txn) => [
+    ...entries.map((entry) =>
       txn`
         INSERT INTO bda_assignment_configs (
           user_id, is_in_rotation, rotation_order, can_upload_excel, updated_by, updated_at
@@ -1242,8 +1390,28 @@ export async function updateBdaAssignmentConfig(
           updated_by = EXCLUDED.updated_by,
           updated_at = EXCLUDED.updated_at
       `
-    )
-  );
+    ),
+    ...entries.map((entry) =>
+      txn`
+        INSERT INTO department_employee_permissions (
+          user_id, department_id, permission_key, is_granted, granted_by, created_at, updated_at
+        )
+        VALUES (
+          ${entry.userId}::uuid,
+          ${bdaDeptId}::uuid,
+          ${BDA_PERMISSIONS.EXCEL_IMPORT},
+          ${entry.canUploadExcel},
+          ${managerUserId}::uuid,
+          ${nowIso}::timestamptz,
+          ${nowIso}::timestamptz
+        )
+        ON CONFLICT (user_id, department_id, permission_key) DO UPDATE SET
+          is_granted = EXCLUDED.is_granted,
+          granted_by = EXCLUDED.granted_by,
+          updated_at = EXCLUDED.updated_at
+      `
+    ),
+  ]);
 
   return getBdaTeamAndConfig(managerUserId, userRole);
 }
@@ -1630,7 +1798,7 @@ export async function revokeBdaAccessFromEmployee(
 }
 
 export async function listUploadBatches(userId: string, userRole: string, limit: number = 20) {
-  await assertBdaManagerAccess(userId, userRole);
+  await assertBdaManagerAccess(userId, userRole, BDA_PERMISSIONS.ROTATION_CONFIGURE);
 
   const rows = await db
     .select({
@@ -1708,6 +1876,14 @@ export async function previewExcelImport(
   user: { id: string; role: string }
 ) {
   await assertBdaUploadAccess(user.id, user.role);
+  const access = await resolveUserBdaAccess(
+    user.id,
+    user.role as 'admin' | 'manager' | 'employee'
+  );
+  const effectiveUser = {
+    ...user,
+    canViewAll: Boolean(access?.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]),
+  };
 
   const activeProjects = await db
     .select({ id: projects.id, name: projects.name })
@@ -1777,7 +1953,7 @@ export async function previewExcelImport(
     // Check if this is an offline-sync update row (existing Record ID UUID)
     if (row.recordId && existingByIdMap.has(row.recordId)) {
       const existingRec = existingByIdMap.get(row.recordId)!;
-      if (!canUserAccessCustomerRecord(user, existingRec)) {
+      if (!canUserAccessCustomerRecord(effectiveUser, existingRec)) {
         invalidCount++;
         previewRows.push({
           ...row,
@@ -1932,6 +2108,14 @@ export async function confirmExcelImport(
   user: { id: string; role: string }
 ) {
   await assertBdaUploadAccess(user.id, user.role);
+  const access = await resolveUserBdaAccess(
+    user.id,
+    user.role as 'admin' | 'manager' | 'employee'
+  );
+  const effectiveUser = {
+    ...user,
+    canViewAll: Boolean(access?.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]),
+  };
 
   const idempotencyKey = input.idempotencyKey?.trim() || null;
 
@@ -2048,7 +2232,7 @@ export async function confirmExcelImport(
       .from(bdaCustomers)
       .where(eq(bdaCustomers.id, upd.recordId))
       .limit(1);
-    if (!existing || !canUserAccessCustomerRecord(user, existing)) continue;
+    if (!existing || !canUserAccessCustomerRecord(effectiveUser, existing)) continue;
 
     const trimmedName = upd.customerName?.trim() || existing.customerName;
     const trimmedPhone = upd.phoneNumber?.trim() || existing.phoneNumber;
@@ -2200,10 +2384,18 @@ export async function generateCustomersExcel(
     filterParams?: ListCustomersParams;
   }
 ) {
-  await assertBdaLeadAccess(userId, userRole);
+  const { access } = await assertBdaPermission(
+    userId,
+    userRole,
+    BDA_PERMISSIONS.EXCEL_EXPORT,
+    'Forbidden: You do not have permission to export BDA customer Excel files.'
+  );
 
   const conditions: any[] = [];
-  const visibilityCondition = buildCustomerVisibilityCondition(userId, userRole);
+  const visibilityCondition = buildCustomerVisibilityCondition(
+    userId,
+    Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL])
+  );
   if (visibilityCondition) {
     conditions.push(visibilityCondition);
   }

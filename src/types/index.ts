@@ -58,6 +58,9 @@ export interface DailyActivity {
   date: string; // YYYY-MM-DD
   joinTime: string | null; // e.g. "09:15 AM"
   endTime: string | null; // e.g. "06:30 PM"
+  joinTimestamp?: string | null;
+  endTimestamp?: string | null;
+  workingMinutes?: number;
   workingHours: string | null; // e.g. "8h 15m"
   status: ActivityStatus;
   notes: string;
@@ -69,6 +72,12 @@ export interface DailyActivity {
   locationCapturedAt?: string | null;
   locationLabel?: string | null;
   locationAddress?: string | null;
+  endLatitude?: number | null;
+  endLongitude?: number | null;
+  endLocationAccuracy?: number | null;
+  endLocationCapturedAt?: string | null;
+  endLocationLabel?: string | null;
+  endLocationAddress?: string | null;
 }
 
 export interface AttendanceRecord {
@@ -86,6 +95,12 @@ export interface AttendanceRecord {
   locationCapturedAt?: string | null;
   locationLabel?: string | null;
   locationAddress?: string | null;
+  endLatitude?: number | null;
+  endLongitude?: number | null;
+  endLocationAccuracy?: number | null;
+  endLocationCapturedAt?: string | null;
+  endLocationLabel?: string | null;
+  endLocationAddress?: string | null;
 }
 
 // Digital Marketing Module Types

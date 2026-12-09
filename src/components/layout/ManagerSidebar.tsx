@@ -14,6 +14,7 @@ import {
   Building2,
   Check,
   CalendarOff,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useData } from '../../context/DataContext';
@@ -44,6 +45,7 @@ export const ManagerSidebar: React.FC<ManagerSidebarProps> = ({ isOpen, onClose 
         { name: 'Dashboard', path: '/manager/dashboard', icon: LayoutDashboard },
         { name: 'Projects', path: '/manager/projects', icon: FolderKanban },
         { name: 'Team Members', path: '/manager/employees', icon: Users },
+        { name: 'Employee Access', path: '/manager/employee-access', icon: ShieldCheck },
         { name: 'Daily Activities', path: '/manager/activities', icon: Clock },
         { name: 'Attendance', path: '/manager/attendance', icon: CalendarCheck },
         ...(isDmAssigned

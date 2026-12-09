@@ -27,6 +27,7 @@ import { ManagerProjects } from '../pages/manager/ManagerProjects';
 import { ManagerEmployees } from '../pages/manager/ManagerEmployees';
 import { ManagerActivities } from '../pages/manager/ManagerActivities';
 import { ManagerAttendance } from '../pages/manager/ManagerAttendance';
+import { ManagerEmployeeAccess } from '../pages/manager/ManagerEmployeeAccess';
 
 // Employee Pages
 import { DepartmentDashboard } from '../pages/employee/DepartmentDashboard';
@@ -250,6 +251,14 @@ export const AppRoutes: React.FC = () => {
         element={
           <ManagerRoute>
             <ManagerEmployees />
+          </ManagerRoute>
+        }
+      />
+      <Route
+        path="/manager/employee-access"
+        element={
+          <ManagerRoute>
+            <ManagerEmployeeAccess />
           </ManagerRoute>
         }
       />

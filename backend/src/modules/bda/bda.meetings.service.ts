@@ -15,6 +15,8 @@ import {
   type MeetingScheduleMode,
   type RecurrencePattern,
 } from './bda.helpers.js';
+import { BDA_PERMISSIONS } from '../department-access/permission.catalog.js';
+import { resolveUserBdaAccess } from '../department-access/department-access.service.js';
 
 const BDA_DEPARTMENT_SLUG = 'bda';
 
@@ -73,6 +75,19 @@ export async function listMeetings(
   params: ListMeetingsParams
 ) {
   await assertBdaMeetingAccess(userId, userRole);
+
+  if (userRole !== 'admin') {
+    const access = await resolveUserBdaAccess(
+      userId,
+      userRole as 'admin' | 'manager' | 'employee'
+    );
+    if (!access?.permissions[BDA_PERMISSIONS.MEETINGS_VIEW]) {
+      throw {
+        status: 403,
+        message: 'Forbidden: You do not have permission to view the BDA Meeting Schedule',
+      };
+    }
+  }
 
   const page = Math.max(1, Number(params.page) || 1);
   const limit = Math.min(200, Math.max(1, Number(params.limit) || 50));
@@ -179,6 +194,21 @@ export async function createMeetings(
 ) {
   await assertBdaMeetingAccess(userId, userRole);
 
+  let canViewAllCustomers = false;
+  if (userRole !== 'admin') {
+    const access = await resolveUserBdaAccess(
+      userId,
+      userRole as 'admin' | 'manager' | 'employee'
+    );
+    if (!access?.permissions[BDA_PERMISSIONS.MEETINGS_CREATE]) {
+      throw {
+        status: 403,
+        message: 'Forbidden: You do not have permission to create BDA meetings',
+      };
+    }
+    canViewAllCustomers = Boolean(access.permissions[BDA_PERMISSIONS.CUSTOMERS_VIEW_ALL]);
+  }
+
   const clientName = input.clientName.trim();
   const clientPhone = input.clientPhone.trim();
   const meetingTitle = input.meetingTitle.trim();
@@ -220,7 +250,7 @@ export async function createMeetings(
     }
 
     if (
-      userRole !== 'manager' &&
+      !canViewAllCustomers &&
       customer.assignedTo !== userId &&
       !(customer.assignedTo === null && customer.createdBy === userId)
     ) {
@@ -384,8 +414,17 @@ export async function deleteMeeting(
     throw { status: 404, message: 'Meeting record not found' };
   }
 
-  // Creator or BDA Manager can delete a meeting
-  if (existing.createdBy !== userId && userRole !== 'manager') {
+  let canManageAllMeetings = false;
+  if (userRole !== 'admin') {
+    const access = await resolveUserBdaAccess(
+      userId,
+      userRole as 'admin' | 'manager' | 'employee'
+    );
+    canManageAllMeetings = Boolean(access?.permissions[BDA_PERMISSIONS.MEETINGS_MANAGE]);
+  }
+
+  // Creator or user with delegated `bda.meetings.manage` (includes global BDA Managers) can delete
+  if (existing.createdBy !== userId && !canManageAllMeetings) {
     throw {
       status: 403,
       message: 'Forbidden: You can only delete meetings you created',

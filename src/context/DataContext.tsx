@@ -67,7 +67,11 @@ interface DataContextType {
     departmentId?: string,
     location?: CapturedLocation
   ) => Promise<{ success: boolean; message: string }>;
-  endToday: (employeeId?: string, departmentId?: string) => Promise<{ success: boolean; message: string }>;
+  endToday: (
+    employeeId?: string,
+    departmentId?: string,
+    location?: CapturedLocation
+  ) => Promise<{ success: boolean; message: string }>;
   saveDailyNotes: (employeeId: string, departmentId: string, notes: string) => Promise<void>;
   getEmployeeTodayActivity: (employeeId: string, departmentId?: string) => DailyActivity | undefined;
 
@@ -397,13 +401,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const endToday = async (
     employeeId?: string,
-    departmentId?: string
+    departmentId?: string,
+    location?: CapturedLocation
   ): Promise<{ success: boolean; message: string }> => {
     const targetDeptId = departmentId || activeDepartmentId || departments[0]?.id;
+
+    if (
+      !location ||
+      !Number.isFinite(location.latitude) ||
+      !Number.isFinite(location.longitude) ||
+      !Number.isFinite(location.locationAccuracy)
+    ) {
+      return {
+        success: false,
+        message: 'Location permission is required to end your shift. Please allow location access and try again.',
+      };
+    }
 
     try {
       const activity = await api.post<DailyActivity>('/activities/end', {
         departmentId: targetDeptId,
+        latitude: location.latitude,
+        longitude: location.longitude,
+        locationAccuracy: location.locationAccuracy,
+        locationCapturedAt: location.locationCapturedAt,
       });
 
       // Update local state

@@ -163,7 +163,10 @@ export const BdaWorkspacePage: React.FC = () => {
         status: statusFilter,
         projectId: projectFilter,
         leadSource: leadSourceFilter,
-        assignedTo: permissions.isBdaManager ? assignedToFilter : undefined,
+        assignedTo:
+          permissions.canViewAllCustomers || permissions.isBdaManager
+            ? assignedToFilter
+            : undefined,
         page,
         limit,
       });
@@ -180,6 +183,7 @@ export const BdaWorkspacePage: React.FC = () => {
     }
   }, [
     permissions?.canAccessEnquiries,
+    permissions?.canViewAllCustomers,
     permissions?.isBdaManager,
     debouncedSearch,
     statusFilter,
@@ -222,17 +226,19 @@ export const BdaWorkspacePage: React.FC = () => {
     }
   };
 
-  // Permission helpers matching backend rules
+  // Permission helpers matching backend granular permissions
   const canEdit = (customer: BdaCustomer) => {
     if (!permissions?.canAccessEnquiries) return false;
-    if (permissions.isBdaManager) return true;
+    if (permissions.canEditCustomers === false) return false;
+    if (permissions.canViewAllCustomers) return true;
     if (customer.assignedTo) return customer.assignedTo === currentUser?.id;
     return customer.createdBy === currentUser?.id;
   };
 
   const canDelete = (customer: BdaCustomer) => {
     if (!permissions?.canAccessEnquiries) return false;
-    if (permissions.isBdaManager) return true;
+    if (permissions.canDeleteCustomers === false) return false;
+    if (permissions.canViewAllCustomers) return true;
     if (customer.assignedTo) return customer.assignedTo === currentUser?.id;
     return customer.createdBy === currentUser?.id;
   };
@@ -386,6 +392,12 @@ export const BdaWorkspacePage: React.FC = () => {
                 {pagination.totalCount} {pagination.totalCount === 1 ? 'Enquiry' : 'Enquiries'}
               </span>
             )}
+            {permissions.departmentRole === 'department_manager' && !isAdmin && currentUser?.role === 'employee' && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                BDA Department Manager
+              </span>
+            )}
             {permissions.isAdminMeetingOnly && (
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 border border-purple-200">
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -484,6 +496,9 @@ export const BdaWorkspacePage: React.FC = () => {
             assignedToFilter={assignedToFilter}
             onAssignedToFilterChange={setAssignedToFilter}
             teamMembers={teamMembers}
+            canViewAllCustomers={Boolean(permissions.canViewAllCustomers)}
+            canAddCustomers={permissions.canAddCustomers !== false}
+            canExportExcel={permissions.canExportExcel !== false}
             canUploadExcel={permissions.canUploadExcel}
             canManageConfig={permissions.canManageConfig}
             onOpenConfig={() => setIsConfigModalOpen(true)}
@@ -510,7 +525,7 @@ export const BdaWorkspacePage: React.FC = () => {
             onPageChange={setPage}
             canEditCustomer={canEdit}
             canDeleteCustomer={canDelete}
-            showAssigneeBadge={permissions.isBdaManager}
+            showAssigneeBadge={Boolean(permissions.canViewAllCustomers || permissions.isBdaManager)}
           />
         </>
       )}
@@ -520,6 +535,8 @@ export const BdaWorkspacePage: React.FC = () => {
         <MeetingScheduleTab
           isAdminMeetingOnly={permissions.isAdminMeetingOnly}
           isBdaManager={permissions.isBdaManager}
+          canCreateMeetings={permissions.canCreateMeetings !== false}
+          canManageMeetings={Boolean(permissions.canManageMeetings)}
           linkableCustomers={permissions.canAccessEnquiries ? customers : []}
           onNotify={showToast}
         />
@@ -556,7 +573,7 @@ export const BdaWorkspacePage: React.FC = () => {
             onSubmit={handleUpdateCustomer}
             initialData={editingCustomer}
             title="Edit Customer Enquiry"
-            canAssign={permissions.isBdaManager}
+            canAssign={Boolean(permissions.canReassignCustomers)}
             teamMembers={teamMembers}
           />
 
@@ -566,7 +583,7 @@ export const BdaWorkspacePage: React.FC = () => {
             customer={viewingCustomer}
             onEdit={(cust) => setEditingCustomer(cust)}
             canEdit={viewingCustomer ? canEdit(viewingCustomer) : false}
-            canReassign={permissions.isBdaManager}
+            canReassign={Boolean(permissions.canReassignCustomers)}
             teamMembers={teamMembers}
             onReassign={handleReassignCustomer}
           />

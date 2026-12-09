@@ -78,6 +78,20 @@
       "when": 1796645239294,
       "tag": "0010_bizarre_randall_flagg",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796788769855,
+      "tag": "0011_tired_santa_claus",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796789216792,
+      "tag": "0012_low_kingpin",
+      "breakpoints": true
     }
   ]
 }

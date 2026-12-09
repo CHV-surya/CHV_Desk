@@ -199,6 +199,8 @@ export async function captureJoinLocation(
   });
 }
 
+export const captureAttendanceLocation = captureJoinLocation;
+
 export function formatCompactCoordinates(latitude: number, longitude: number): string {
   const latDir = latitude >= 0 ? 'N' : 'S';
   const lngDir = longitude >= 0 ? 'E' : 'W';

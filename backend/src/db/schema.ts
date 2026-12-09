@@ -49,7 +49,7 @@ export const departments = pgTable('departments', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
-// 3. User Departments Table (Many-to-Many)
+// 3. User Departments Table (Many-to-Many with department-scoped role)
 export const userDepartments = pgTable(
   'user_departments',
   {
@@ -60,10 +60,43 @@ export const userDepartments = pgTable(
     departmentId: uuid('department_id')
       .notNull()
       .references(() => departments.id, { onDelete: 'cascade' }),
+    departmentRole: varchar('department_role', { length: 30 }).default('employee').notNull(), // 'employee' | 'department_manager'
+    departmentRoleGrantedBy: uuid('department_role_granted_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    departmentRoleUpdatedAt: timestamp('department_role_updated_at', { withTimezone: true }),
     assignedAt: timestamp('assigned_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('user_department_unique_idx').on(table.userId, table.departmentId),
+  ]
+);
+
+// 3b. Department-Scoped Employee Permissions (Reusable across departments; BDA first)
+export const departmentEmployeePermissions = pgTable(
+  'department_employee_permissions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    departmentId: uuid('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'cascade' }),
+    permissionKey: varchar('permission_key', { length: 100 }).notNull(),
+    isGranted: boolean('is_granted').default(true).notNull(),
+    grantedBy: uuid('granted_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('dept_emp_perm_unique_idx').on(
+      table.userId,
+      table.departmentId,
+      table.permissionKey
+    ),
+    index('dept_emp_perm_user_dept_idx').on(table.userId, table.departmentId),
+    index('dept_emp_perm_dept_idx').on(table.departmentId),
   ]
 );
 
@@ -127,6 +160,12 @@ export const dailyActivities = pgTable(
     locationCapturedAt: timestamp('location_captured_at', { withTimezone: true }),
     locationLabel: varchar('location_label', { length: 255 }),
     locationAddress: text('location_address'),
+    endLatitude: doublePrecision('end_latitude'),
+    endLongitude: doublePrecision('end_longitude'),
+    endLocationAccuracy: doublePrecision('end_location_accuracy'),
+    endLocationCapturedAt: timestamp('end_location_captured_at', { withTimezone: true }),
+    endLocationLabel: varchar('end_location_label', { length: 255 }),
+    endLocationAddress: text('end_location_address'),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -648,6 +687,20 @@ export const leaveRequestsRelations = relations(leaveRequests, ({ one }) => ({
   }),
 }));
 
+export const departmentEmployeePermissionsRelations = relations(
+  departmentEmployeePermissions,
+  ({ one }) => ({
+    user: one(users, {
+      fields: [departmentEmployeePermissions.userId],
+      references: [users.id],
+    }),
+    department: one(departments, {
+      fields: [departmentEmployeePermissions.departmentId],
+      references: [departments.id],
+    }),
+  })
+);
+
 // Types
 export type User = InferSelectModel<typeof users>;
 export type NewUser = InferInsertModel<typeof users>;
@@ -702,6 +755,9 @@ export type NewChatReadState = InferInsertModel<typeof chatReadStates>;
 
 export type LeaveRequest = InferSelectModel<typeof leaveRequests>;
 export type NewLeaveRequest = InferInsertModel<typeof leaveRequests>;
+
+export type DepartmentEmployeePermission = InferSelectModel<typeof departmentEmployeePermissions>;
+export type NewDepartmentEmployeePermission = InferInsertModel<typeof departmentEmployeePermissions>;
 
 export type ChatSetting = InferSelectModel<typeof chatSettings>;
 export type NewChatSetting = InferInsertModel<typeof chatSettings>;

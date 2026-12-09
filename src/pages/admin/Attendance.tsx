@@ -60,6 +60,12 @@ export const Attendance: React.FC = () => {
       locationCapturedAt: empActivity?.locationCapturedAt ?? null,
       locationLabel: empActivity?.locationLabel ?? null,
       locationAddress: empActivity?.locationAddress ?? null,
+      endLatitude: empActivity?.endLatitude ?? null,
+      endLongitude: empActivity?.endLongitude ?? null,
+      endLocationAccuracy: empActivity?.endLocationAccuracy ?? null,
+      endLocationCapturedAt: empActivity?.endLocationCapturedAt ?? null,
+      endLocationLabel: empActivity?.endLocationLabel ?? null,
+      endLocationAddress: empActivity?.endLocationAddress ?? null,
     };
   });
 
@@ -192,23 +198,33 @@ export const Attendance: React.FC = () => {
                 <th className="py-3.5 px-3.5 font-bold">Join Time</th>
                 <th className="py-3.5 px-3.5 font-bold">Latest End</th>
                 <th className="py-3.5 px-3.5 font-bold">Working Hours</th>
-                {isAdmin && <th className="py-3.5 px-3.5 font-bold">Location</th>}
+                {isAdmin && <th className="py-3.5 px-3.5 font-bold">JOIN Location</th>}
+                {isAdmin && <th className="py-3.5 px-3.5 font-bold">END Location</th>}
                 <th className="py-3.5 px-5 font-bold">Daily Notes Summary</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100/90">
               {filteredAttendance.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 8 : 7} className="py-12 text-center text-slate-400 text-sm">
+                  <td colSpan={isAdmin ? 9 : 7} className="py-12 text-center text-slate-400 text-sm">
                     No attendance records for the selected date and filters.
                   </td>
                 </tr>
               ) : (
                 filteredAttendance.map((item) => {
-                  const locationLabel = getDisplayLocationLabel(item);
-                  const hasLocation =
+                  const joinLocationLabel = getDisplayLocationLabel(item);
+                  const hasJoinLocation =
                     typeof item.latitude === 'number' &&
                     typeof item.longitude === 'number';
+
+                  const endLocationLabel = getDisplayLocationLabel({
+                    latitude: item.endLatitude,
+                    longitude: item.endLongitude,
+                    locationLabel: item.endLocationLabel,
+                  });
+                  const hasEndLocation =
+                    typeof item.endLatitude === 'number' &&
+                    typeof item.endLongitude === 'number';
 
                   return (
                   <tr key={item.employee.id} className="hover:bg-blue-50/30 transition-colors">
@@ -261,18 +277,19 @@ export const Attendance: React.FC = () => {
                       {item.workingHours || (item.joinTime ? <span className="text-blue-600 font-medium font-sans">Active...</span> : '—')}
                     </td>
 
-                    {/* Location (Admin only) */}
+                    {/* JOIN Location (Admin only) */}
                     {isAdmin && (
                       <td className="py-3.5 px-3.5">
-                        {hasLocation && locationLabel ? (
+                        {hasJoinLocation && joinLocationLabel ? (
                           <button
                             type="button"
                             onClick={() =>
                               setSelectedLocation({
+                                locationType: 'JOIN',
                                 employeeName: item.employee.fullName,
                                 departmentLabel: item.departments.join(', ') || 'Assigned Unit',
                                 date: selectedDate,
-                                joinTime: item.joinTime,
+                                actionTime: item.joinTime,
                                 latitude: item.latitude,
                                 longitude: item.longitude,
                                 locationAccuracy: item.locationAccuracy,
@@ -281,11 +298,46 @@ export const Attendance: React.FC = () => {
                                 locationAddress: item.locationAddress,
                               })
                             }
-                            title={`View Location: ${item.locationAddress || locationLabel}`}
-                            className="inline-flex items-center gap-1.5 max-w-[190px] px-2.5 py-1 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50/70 hover:bg-blue-100 border border-blue-200/80 transition-colors text-left"
+                            title={`View JOIN Location: ${item.locationAddress || joinLocationLabel}`}
+                            className="inline-flex items-center gap-1.5 max-w-[175px] px-2.5 py-1 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50/70 hover:bg-blue-100 border border-blue-200/80 transition-colors text-left"
                           >
                             <MapPin className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
-                            <span className="truncate">{locationLabel}</span>
+                            <span className="truncate">{joinLocationLabel}</span>
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-400 italic font-medium">
+                            Not recorded
+                          </span>
+                        )}
+                      </td>
+                    )}
+
+                    {/* END Location (Admin only) */}
+                    {isAdmin && (
+                      <td className="py-3.5 px-3.5">
+                        {hasEndLocation && endLocationLabel ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedLocation({
+                                locationType: 'END',
+                                employeeName: item.employee.fullName,
+                                departmentLabel: item.departments.join(', ') || 'Assigned Unit',
+                                date: selectedDate,
+                                actionTime: item.endTime,
+                                latitude: item.endLatitude,
+                                longitude: item.endLongitude,
+                                locationAccuracy: item.endLocationAccuracy,
+                                locationCapturedAt: item.endLocationCapturedAt,
+                                locationLabel: item.endLocationLabel,
+                                locationAddress: item.endLocationAddress,
+                              })
+                            }
+                            title={`View END Location: ${item.endLocationAddress || endLocationLabel}`}
+                            className="inline-flex items-center gap-1.5 max-w-[175px] px-2.5 py-1 rounded-lg text-xs font-semibold text-purple-700 bg-purple-50/70 hover:bg-purple-100 border border-purple-200/80 transition-colors text-left"
+                          >
+                            <MapPin className="w-3.5 h-3.5 text-purple-600 flex-shrink-0" />
+                            <span className="truncate">{endLocationLabel}</span>
                           </button>
                         ) : (
                           <span className="text-xs text-slate-400 italic font-medium">

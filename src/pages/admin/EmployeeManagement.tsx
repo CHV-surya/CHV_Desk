@@ -3,6 +3,7 @@ import { Plus, Users, Filter } from 'lucide-react';
 import { useData } from '../../context/DataContext';
 import { EmployeeTable } from '../../components/employees/EmployeeTable';
 import { AddEmployeeModal } from '../../components/employees/AddEmployeeModal';
+import { DepartmentAccessOversightSection } from '../../components/admin/DepartmentAccessOversightSection';
 import { SearchInput } from '../../components/common/SearchInput';
 import { Button } from '../../components/common/Button';
 
@@ -104,6 +105,9 @@ export const EmployeeManagement: React.FC = () => {
         onUpdateEmployee={updateEmployee}
         onDeleteEmployee={deleteEmployee}
       />
+
+      {/* Department-Level Access & Manager Promotions Oversight */}
+      <DepartmentAccessOversightSection />
 
       {/* Add Employee Modal */}
       <AddEmployeeModal

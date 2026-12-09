@@ -27,6 +27,8 @@ import { ScheduleMeetingModal } from './ScheduleMeetingModal';
 interface MeetingScheduleTabProps {
   isAdminMeetingOnly: boolean;
   isBdaManager: boolean;
+  canCreateMeetings?: boolean;
+  canManageMeetings?: boolean;
   linkableCustomers?: BdaCustomer[];
   onNotify: (type: 'success' | 'error', message: string) => void;
 }
@@ -53,6 +55,8 @@ function getTodayIST(): string {
 export const MeetingScheduleTab: React.FC<MeetingScheduleTabProps> = ({
   isAdminMeetingOnly,
   isBdaManager,
+  canCreateMeetings = true,
+  canManageMeetings,
   linkableCustomers = [],
   onNotify,
 }) => {
@@ -170,6 +174,7 @@ export const MeetingScheduleTab: React.FC<MeetingScheduleTabProps> = ({
 
   const canDeleteMeeting = (m: BdaMeeting) => {
     if (m.createdBy === currentUser?.id) return true;
+    if (canManageMeetings !== undefined) return canManageMeetings;
     if (isBdaManager) return true;
     return false;
   };
@@ -281,14 +286,16 @@ export const MeetingScheduleTab: React.FC<MeetingScheduleTabProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setIsScheduleModalOpen(true)}
-          className="flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-xl shadow-md hover:shadow-lg transition-all shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Schedule Meeting</span>
-        </button>
+        {canCreateMeetings && (
+          <button
+            type="button"
+            onClick={() => setIsScheduleModalOpen(true)}
+            className="flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-xl shadow-md hover:shadow-lg transition-all shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Schedule Meeting</span>
+          </button>
+        )}
       </div>
 
       {/* Shared Meetings Table (Matching WorkTrack Navy Header) */}

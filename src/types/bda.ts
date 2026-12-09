@@ -13,13 +13,25 @@ export type BdaStatus = (typeof BDA_STATUSES)[number];
 
 export interface BdaPermissions {
   canAccessEnquiries: boolean;
+  canViewAllCustomers?: boolean;
+  canAddCustomers?: boolean;
+  canEditCustomers?: boolean;
+  canDeleteCustomers?: boolean;
   canAccessMeetings: boolean;
+  canCreateMeetings?: boolean;
+  canManageMeetings?: boolean;
   canUploadExcel: boolean;
+  canExportExcel?: boolean;
+  canReviewDuplicates?: boolean;
   canManageConfig: boolean;
   canManageAccess?: boolean;
   canAssignCustomers: boolean;
+  canReassignCustomers?: boolean;
   isBdaManager: boolean;
   isAdminMeetingOnly: boolean;
+  departmentRole?: 'employee' | 'department_manager';
+  bdaDepartmentId?: string | null;
+  effectivePermissions?: Record<string, boolean>;
 }
 
 export interface BdaCustomer {

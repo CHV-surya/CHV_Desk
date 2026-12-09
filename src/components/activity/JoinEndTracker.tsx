@@ -1,16 +1,20 @@
 import React, { useState } from 'react';
 import { LogIn, LogOut, Clock, CheckCircle2, AlertCircle, MapPin, MapPinOff, RefreshCw } from 'lucide-react';
 import { CapturedLocation, DailyActivity } from '../../types';
-import { captureJoinLocation } from '../../lib/geolocation';
+import { captureAttendanceLocation } from '../../lib/geolocation';
+import { computeLiveShiftDuration, type ShiftDurationEvaluation } from '../../lib/shiftDuration';
 import { Badge } from '../common/Badge';
 import { Button } from '../common/Button';
+import { EndShiftConfirmModal } from './EndShiftConfirmModal';
 
 interface JoinEndTrackerProps {
   activity?: DailyActivity;
   onJoin: (
     location: CapturedLocation
   ) => { success: boolean; message: string } | Promise<{ success: boolean; message: string }>;
-  onEnd: () => { success: boolean; message: string } | Promise<{ success: boolean; message: string }>;
+  onEnd: (
+    location: CapturedLocation
+  ) => { success: boolean; message: string } | Promise<{ success: boolean; message: string }>;
   departmentName: string;
 }
 
@@ -23,9 +27,16 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
   const [feedbackMessage, setFeedbackMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [locationError, setLocationError] = useState<{ message: string; guidance: string } | null>(null);
   const [joinStage, setJoinStage] = useState<'idle' | 'locating' | 'submitting'>('idle');
-  const [isEnding, setIsEnding] = useState(false);
+
+  // END confirmation dialog + END location capture states
+  const [endDialogOpen, setEndDialogOpen] = useState(false);
+  const [endDurationEval, setEndDurationEval] = useState<ShiftDurationEvaluation | null>(null);
+  const [endStage, setEndStage] = useState<'idle' | 'locating' | 'submitting'>('idle');
+  const [endLocationError, setEndLocationError] = useState<{ message: string; guidance: string } | null>(null);
+  const [endSubmitError, setEndSubmitError] = useState<string | null>(null);
 
   const isJoining = joinStage !== 'idle';
+  const isEnding = endStage !== 'idle';
   const hasJoined = Boolean(activity?.joinTime);
   const status = activity?.status || 'not-joined';
 
@@ -37,7 +48,7 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
     setJoinStage('locating');
 
     try {
-      const locResult = await captureJoinLocation();
+      const locResult = await captureAttendanceLocation();
       if (!locResult.ok) {
         setJoinStage('idle');
         setLocationError({
@@ -67,23 +78,63 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
     }
   };
 
-  const handleEndClick = async () => {
+  // Step 1 of END: evaluate current duration and show 8-hour confirmation dialog BEFORE capturing location
+  const handleEndClick = () => {
     if (isEnding || !hasJoined) return;
-    setIsEnding(true);
+    setEndLocationError(null);
+    setEndSubmitError(null);
+    setEndDurationEval(computeLiveShiftDuration(activity, new Date()));
+    setEndDialogOpen(true);
+  };
+
+  // Step 2 of END (Cancel): close dialog, keep shift active, do NOT request location
+  const handleCancelEnd = () => {
+    if (isEnding) return;
+    setEndDialogOpen(false);
+    setEndLocationError(null);
+    setEndSubmitError(null);
+  };
+
+  // Step 2 of END (Confirm): capture fresh browser location, then submit END API
+  const handleConfirmEnd = async () => {
+    if (isEnding || !hasJoined) return;
+
+    setEndLocationError(null);
+    setEndSubmitError(null);
+    setFeedbackMessage(null);
+    setEndStage('locating');
+
     try {
-      const result = await onEnd();
-      setIsEnding(false);
+      const locResult = await captureAttendanceLocation();
+      if (!locResult.ok) {
+        setEndStage('idle');
+        setEndLocationError({
+          message: locResult.message,
+          guidance: locResult.guidance,
+        });
+        return;
+      }
+
+      setEndStage('submitting');
+      const result = await onEnd(locResult.location);
+      setEndStage('idle');
+
+      if (!result.success) {
+        setEndSubmitError(result.message);
+        return;
+      }
+
+      setEndDialogOpen(false);
+      setEndLocationError(null);
+      setEndSubmitError(null);
       setFeedbackMessage({
         text: result.message,
-        type: result.success ? 'success' : 'error',
+        type: 'success',
       });
       setTimeout(() => setFeedbackMessage(null), 4000);
     } catch (err: any) {
-      setIsEnding(false);
-      setFeedbackMessage({
-        text: err?.message || 'Failed to record end time',
-        type: 'error',
-      });
+      setEndStage('idle');
+      setEndSubmitError(err?.message || 'Failed to record end time');
     }
   };
 
@@ -101,7 +152,7 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
             </span>
           </div>
           <p className="text-xs sm:text-[13px] text-slate-500 mt-1 font-medium">
-            System time and current location are recorded automatically upon JOIN
+            System time and current location are recorded automatically upon JOIN and END
           </p>
         </div>
 
@@ -283,7 +334,13 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
               icon={<LogOut className="w-4 h-4" />}
               className="px-5"
             >
-              {activity?.endTime ? 'Update END' : 'Click to END'}
+              {endStage === 'locating'
+                ? 'Capturing location...'
+                : endStage === 'submitting'
+                  ? 'Ending shift...'
+                  : activity?.endTime
+                    ? 'Update END'
+                    : 'Click to END'}
             </Button>
           </div>
 
@@ -295,6 +352,17 @@ export const JoinEndTracker: React.FC<JoinEndTrackerProps> = ({
           )}
         </div>
       </div>
+
+      {/* 8-Hour Shift Confirmation & END Location Modal */}
+      <EndShiftConfirmModal
+        isOpen={endDialogOpen}
+        duration={endDurationEval}
+        stage={endStage}
+        locationError={endLocationError}
+        submitError={endSubmitError}
+        onCancel={handleCancelEnd}
+        onConfirm={handleConfirmEnd}
+      />
     </div>
   );
 };

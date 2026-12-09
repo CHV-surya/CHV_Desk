@@ -25,6 +25,9 @@ interface BdaExcelToolbarProps {
   assignedToFilter?: string;
   onAssignedToFilterChange?: (userId: string) => void;
   teamMembers?: BdaTeamMemberConfig[];
+  canViewAllCustomers?: boolean;
+  canAddCustomers?: boolean;
+  canExportExcel?: boolean;
   canUploadExcel?: boolean;
   canManageConfig?: boolean;
   onOpenConfig?: () => void;
@@ -61,6 +64,9 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
   assignedToFilter = 'all',
   onAssignedToFilterChange,
   teamMembers = [],
+  canViewAllCustomers = false,
+  canAddCustomers = true,
+  canExportExcel = true,
   canUploadExcel = false,
   canManageConfig = false,
   onOpenConfig,
@@ -130,7 +136,8 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
         {/* Action Buttons */}
         <div className="flex items-center gap-2 flex-wrap">
           {/* Export Dropdown */}
-          <div className="relative" ref={exportMenuRef}>
+          {canExportExcel && (
+            <div className="relative" ref={exportMenuRef}>
             <button
               type="button"
               disabled={isExporting}
@@ -186,7 +193,8 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
                 </button>
               </div>
             )}
-          </div>
+            </div>
+          )}
 
           {/* Manager Team & Rotation Config Button */}
           {canManageConfig && onOpenConfig && (
@@ -213,14 +221,16 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
           )}
 
           {/* Add Customer Button */}
-          <button
-            type="button"
-            onClick={onOpenAddCustomer}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-xl shadow-md hover:shadow-lg transition-all"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add Customer</span>
-          </button>
+          {canAddCustomers && (
+            <button
+              type="button"
+              onClick={onOpenAddCustomer}
+              className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#2563EB] hover:bg-blue-700 rounded-xl shadow-md hover:shadow-lg transition-all"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add Customer</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -273,8 +283,8 @@ export const BdaExcelToolbar: React.FC<BdaExcelToolbarProps> = ({
           ))}
         </select>
 
-        {/* Assignee Filter (BDA Managers Only) */}
-        {canManageConfig && onAssignedToFilterChange && teamMembers.length > 0 && (
+        {/* Assignee Filter (Users with View All Customers permission) */}
+        {(canViewAllCustomers || canManageConfig) && onAssignedToFilterChange && teamMembers.length > 0 && (
           <select
             value={assignedToFilter}
             onChange={(e) => onAssignedToFilterChange(e.target.value)}

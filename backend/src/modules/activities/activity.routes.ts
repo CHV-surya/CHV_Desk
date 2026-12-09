@@ -8,8 +8,7 @@ const router = Router();
 
 router.use(authenticate);
 
-const joinSchema = z.object({
-  departmentId: z.string().uuid('Valid department ID is required'),
+const attendanceLocationFields = {
   latitude: z
     .number({
       required_error: 'Location latitude is required to mark attendance',
@@ -37,10 +36,16 @@ const joinSchema = z.object({
     .string()
     .datetime({ offset: true, message: 'Location captured timestamp must be a valid ISO datetime' })
     .optional(),
+};
+
+const joinSchema = z.object({
+  departmentId: z.string().uuid('Valid department ID is required'),
+  ...attendanceLocationFields,
 });
 
 const endSchema = z.object({
   departmentId: z.string().uuid().optional(),
+  ...attendanceLocationFields,
 });
 
 const notesSchema = z.object({

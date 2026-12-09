@@ -20,7 +20,7 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
   const [selectedActivity, setSelectedActivity] = useState<DailyActivity | null>(null);
   const [selectedLocation, setSelectedLocation] = useState<LocationDetailRecord | null>(null);
 
-  const totalCols = 8 + (showEmployeeName ? 1 : 0) + (showLocation ? 1 : 0);
+  const totalCols = 8 + (showEmployeeName ? 1 : 0) + (showLocation ? 2 : 0);
 
   return (
     <div className="glass-card rounded-2xl overflow-hidden">
@@ -35,7 +35,8 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
               <th className="py-3.5 px-3.5 font-bold">End Time</th>
               <th className="py-3.5 px-3.5 font-bold">Duration</th>
               <th className="py-3.5 px-3.5 font-bold">Status</th>
-              {showLocation && <th className="py-3.5 px-3.5 font-bold">Location</th>}
+              {showLocation && <th className="py-3.5 px-3.5 font-bold">JOIN Location</th>}
+              {showLocation && <th className="py-3.5 px-3.5 font-bold">END Location</th>}
               <th className="py-3.5 px-4 font-bold">Notes Summary</th>
               <th className="py-3.5 px-4 text-right font-bold">Action</th>
             </tr>
@@ -52,10 +53,19 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
               </tr>
             ) : (
               activities.map((act) => {
-                const locationLabel = getDisplayLocationLabel(act);
-                const hasLocation =
+                const joinLocationLabel = getDisplayLocationLabel(act);
+                const hasJoinLocation =
                   typeof act.latitude === 'number' &&
                   typeof act.longitude === 'number';
+
+                const endLocationLabel = getDisplayLocationLabel({
+                  latitude: act.endLatitude,
+                  longitude: act.endLongitude,
+                  locationLabel: act.endLocationLabel,
+                });
+                const hasEndLocation =
+                  typeof act.endLatitude === 'number' &&
+                  typeof act.endLongitude === 'number';
 
                 return (
                 <tr key={act.id} className="hover:bg-blue-50/30 transition-colors">
@@ -105,18 +115,19 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
                     <Badge status={act.status} dot size="md" />
                   </td>
 
-                  {/* Location (Admin only) */}
+                  {/* JOIN Location (Admin only) */}
                   {showLocation && (
                     <td className="py-3.5 px-3.5">
-                      {hasLocation && locationLabel ? (
+                      {hasJoinLocation && joinLocationLabel ? (
                         <button
                           type="button"
                           onClick={() =>
                             setSelectedLocation({
+                              locationType: 'JOIN',
                               employeeName: act.employeeName,
                               departmentLabel: act.departmentName,
                               date: act.date,
-                              joinTime: act.joinTime,
+                              actionTime: act.joinTime,
                               latitude: act.latitude,
                               longitude: act.longitude,
                               locationAccuracy: act.locationAccuracy,
@@ -125,11 +136,46 @@ export const ActivityTable: React.FC<ActivityTableProps> = ({
                               locationAddress: act.locationAddress,
                             })
                           }
-                          title={`View Location: ${act.locationAddress || locationLabel}`}
-                          className="inline-flex items-center gap-1.5 max-w-[180px] px-2.5 py-1 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50/70 hover:bg-blue-100 border border-blue-200/80 transition-colors text-left"
+                          title={`View JOIN Location: ${act.locationAddress || joinLocationLabel}`}
+                          className="inline-flex items-center gap-1.5 max-w-[165px] px-2.5 py-1 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50/70 hover:bg-blue-100 border border-blue-200/80 transition-colors text-left"
                         >
                           <MapPin className="w-3.5 h-3.5 text-blue-600 flex-shrink-0" />
-                          <span className="truncate">{locationLabel}</span>
+                          <span className="truncate">{joinLocationLabel}</span>
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-400 italic font-medium">
+                          Not recorded
+                        </span>
+                      )}
+                    </td>
+                  )}
+
+                  {/* END Location (Admin only) */}
+                  {showLocation && (
+                    <td className="py-3.5 px-3.5">
+                      {hasEndLocation && endLocationLabel ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedLocation({
+                              locationType: 'END',
+                              employeeName: act.employeeName,
+                              departmentLabel: act.departmentName,
+                              date: act.date,
+                              actionTime: act.endTime,
+                              latitude: act.endLatitude,
+                              longitude: act.endLongitude,
+                              locationAccuracy: act.endLocationAccuracy,
+                              locationCapturedAt: act.endLocationCapturedAt,
+                              locationLabel: act.endLocationLabel,
+                              locationAddress: act.endLocationAddress,
+                            })
+                          }
+                          title={`View END Location: ${act.endLocationAddress || endLocationLabel}`}
+                          className="inline-flex items-center gap-1.5 max-w-[165px] px-2.5 py-1 rounded-lg text-xs font-semibold text-purple-700 bg-purple-50/70 hover:bg-purple-100 border border-purple-200/80 transition-colors text-left"
+                        >
+                          <MapPin className="w-3.5 h-3.5 text-purple-600 flex-shrink-0" />
+                          <span className="truncate">{endLocationLabel}</span>
                         </button>
                       ) : (
                         <span className="text-xs text-slate-400 italic font-medium">

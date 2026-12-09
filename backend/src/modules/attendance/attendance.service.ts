@@ -84,6 +84,12 @@ export async function getTodayAttendance(
       locationCapturedAt: dailyActivities.locationCapturedAt,
       locationLabel: dailyActivities.locationLabel,
       locationAddress: dailyActivities.locationAddress,
+      endLatitude: dailyActivities.endLatitude,
+      endLongitude: dailyActivities.endLongitude,
+      endLocationAccuracy: dailyActivities.endLocationAccuracy,
+      endLocationCapturedAt: dailyActivities.endLocationCapturedAt,
+      endLocationLabel: dailyActivities.endLocationLabel,
+      endLocationAddress: dailyActivities.endLocationAddress,
     })
     .from(dailyActivities)
     .where(eq(dailyActivities.workDate, today));
@@ -119,6 +125,12 @@ export async function getTodayAttendance(
             locationCapturedAt: act?.locationCapturedAt?.toISOString() ?? null,
             locationLabel: act?.locationLabel ?? null,
             locationAddress: act?.locationAddress ?? null,
+            endLatitude: act?.endLatitude ?? null,
+            endLongitude: act?.endLongitude ?? null,
+            endLocationAccuracy: act?.endLocationAccuracy ?? null,
+            endLocationCapturedAt: act?.endLocationCapturedAt?.toISOString() ?? null,
+            endLocationLabel: act?.endLocationLabel ?? null,
+            endLocationAddress: act?.endLocationAddress ?? null,
           }
         : {}),
     };

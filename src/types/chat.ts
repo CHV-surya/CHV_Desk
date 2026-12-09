@@ -1,4 +1,5 @@
 export type ChatSenderRole = 'admin' | 'manager' | 'employee';
+export type ChatRoomType = 'department' | 'direct' | 'group';
 
 export interface ChatLastMessagePreview {
   id: string;
@@ -7,17 +8,60 @@ export interface ChatLastMessagePreview {
   createdAt: string;
 }
 
+export interface ChatPeerUser {
+  id: string;
+  fullName: string;
+  username: string;
+  role: ChatSenderRole;
+  isActive: boolean;
+}
+
+export interface ChatMember {
+  userId: string;
+  fullName: string;
+  username: string;
+  role: ChatSenderRole;
+  memberRole: 'owner' | 'member';
+  isActive: boolean;
+  joinedAt: string;
+}
+
 export interface ChatRoom {
   id: string;
-  departmentId: string;
+  roomType: ChatRoomType;
+  displayName: string;
+  departmentId: string | null;
   departmentName: string;
-  departmentSlug: string;
+  departmentSlug: string | null;
   departmentColor: string;
+  name: string | null;
+  description: string | null;
+  createdBy: string | null;
+  isGroupOwner: boolean;
+  peerUser: ChatPeerUser | null;
   isActive: boolean;
   createdAt: string;
   memberCount: number;
   unreadCount: number;
   lastMessage: ChatLastMessagePreview | null;
+}
+
+export interface AuthorizedChatUser {
+  id: string;
+  fullName: string;
+  username: string;
+  role: ChatSenderRole;
+  departmentNames: string[];
+}
+
+export interface SearchChatUsersResponse {
+  users: AuthorizedChatUser[];
+  pagination: {
+    page: number;
+    limit: number;
+    totalCount: number;
+    totalPages: number;
+  };
 }
 
 export interface ChatMessage {
@@ -42,6 +86,11 @@ export interface ChatMessagesResponse {
 
 export interface UnreadCountsResponse {
   totalUnread: number;
+  byType: {
+    department: number;
+    direct: number;
+    group: number;
+  };
   rooms: Record<string, number>;
 }
 

@@ -44,6 +44,89 @@ export const getMessagesQuerySchema = z.object({
   syncSince: z.string().optional(),
 });
 
+export const listRoomsQuerySchema = z.object({
+  type: z.enum(['all', 'department', 'direct', 'group']).optional().default('all'),
+});
+
+export const searchChatUsersQuerySchema = z.object({
+  search: z.string().trim().max(100).optional(),
+  departmentId: z.string().uuid('Invalid department ID format').optional(),
+  purpose: z.enum(['direct', 'group']).optional().default('direct'),
+  page: z
+    .string()
+    .optional()
+    .transform((v) => (v ? parseInt(v, 10) : 1))
+    .refine((n) => !isNaN(n) && n >= 1 && n <= 1000, {
+      message: 'Page must be a positive integer',
+    }),
+  limit: z
+    .string()
+    .optional()
+    .transform((v) => (v ? parseInt(v, 10) : 20))
+    .refine((n) => !isNaN(n) && n >= 1 && n <= 50, {
+      message: 'Limit must be between 1 and 50',
+    }),
+});
+
+export const createDirectRoomSchema = z.object({
+  targetUserId: uuidSchema,
+});
+
+export const createGroupRoomSchema = z.object({
+  name: z
+    .string({ required_error: 'Group name is required' })
+    .transform((v) => v.trim())
+    .refine((v) => v.length >= 2 && v.length <= 120, {
+      message: 'Group name must be between 2 and 120 characters',
+    }),
+  description: z
+    .string()
+    .max(500, 'Group description cannot exceed 500 characters')
+    .nullable()
+    .optional()
+    .transform((v) => {
+      if (v === undefined || v === null) return null;
+      const trimmed = v.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    }),
+  memberIds: z
+    .array(uuidSchema)
+    .min(1, 'Please select at least one member for the group')
+    .max(100, 'Cannot add more than 100 members at once'),
+});
+
+export const updateGroupRoomSchema = z
+  .object({
+    name: z
+      .string()
+      .transform((v) => v.trim())
+      .refine((v) => v.length >= 2 && v.length <= 120, {
+        message: 'Group name must be between 2 and 120 characters',
+      })
+      .optional(),
+    description: z
+      .string()
+      .max(500, 'Group description cannot exceed 500 characters')
+      .nullable()
+      .optional()
+      .transform((v) => {
+        if (v === undefined) return undefined;
+        if (v === null) return null;
+        const trimmed = v.trim();
+        return trimmed.length > 0 ? trimmed : null;
+      }),
+  })
+  .refine((data) => data.name !== undefined || data.description !== undefined, {
+    message: 'Provide at least a group name or description to update',
+  });
+
+export const addGroupMembersSchema = z.object({
+  userIds: z
+    .array(uuidSchema)
+    .min(1, 'Please select at least one employee to add')
+    .max(100, 'Cannot add more than 100 members at once'),
+});
+
 export const updateChatSettingsSchema = z.object({
   autoDeleteEnabled: z.boolean({
     required_error: 'autoDeleteEnabled must be a boolean',

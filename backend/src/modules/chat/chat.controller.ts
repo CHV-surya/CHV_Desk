@@ -3,6 +3,8 @@ import { sendSuccess, sendError } from '../../utils/response.js';
 import * as chatService from './chat.service.js';
 import {
   getMessagesQuerySchema,
+  listRoomsQuerySchema,
+  searchChatUsersQuerySchema,
   previewBulkDeleteQuerySchema,
 } from './chat.validation.js';
 
@@ -13,8 +15,201 @@ export async function getRooms(req: Request, res: Response, next: NextFunction):
       return;
     }
 
-    const rooms = await chatService.listAuthorizedRooms(req.user.userId, req.user.role);
+    const parsed = listRoomsQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      sendError(res, 'Invalid room type filter', 422);
+      return;
+    }
+
+    const rooms = await chatService.listAuthorizedRooms(
+      req.user.userId,
+      req.user.role,
+      parsed.data.type
+    );
     sendSuccess(res, { rooms }, 'Authorized chat rooms retrieved');
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getRoomDetails(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    const details = await chatService.getRoomDetails(
+      req.params.roomId,
+      req.user.userId,
+      req.user.role
+    );
+    sendSuccess(res, details, 'Chat room details retrieved');
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getRoomMembers(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    const members = await chatService.getRoomMembers(
+      req.params.roomId,
+      req.user.userId,
+      req.user.role
+    );
+    sendSuccess(res, { members }, 'Chat room members retrieved');
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function searchUsers(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.user) {
+      sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    const parsed = searchChatUsersQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      const errors = parsed.error.errors.map((e) => ({
+        field: e.path.join('.'),
+        message: e.message,
+      }));
+      sendError(res, errors[0]?.message || 'Invalid search parameters', 422, errors);
+      return;
+    }
+
+    const result = await chatService.searchAuthorizedChatUsers(
+      req.user.userId,
+      req.user.role,
+      parsed.data
+    );
+    sendSuccess(res, result, 'Authorized chat contacts retrieved');
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function postDirectRoom(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    const { targetUserId } = req.body as { targetUserId: string };
+    const room = await chatService.createOrGetDirectRoom(
+      req.user.userId,
+      req.user.role,
+      targetUserId
+    );
+    sendSuccess(res, { room }, 'Direct conversation ready', 200);
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function postGroupRoom(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    const result = await chatService.createGroupRoom(req.user.userId, req.user.role, req.body);
+    sendSuccess(res, result, 'Group chat created successfully', 201);
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function patchGroupRoom(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    const result = await chatService.updateGroupRoom(
+      req.params.roomId,
+      req.user.userId,
+      req.user.role,
+      req.body
+    );
+    sendSuccess(res, result, 'Group chat updated successfully');
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function postGroupMembers(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    const { userIds } = req.body as { userIds: string[] };
+    const result = await chatService.addGroupMembers(
+      req.params.roomId,
+      req.user.userId,
+      req.user.role,
+      userIds
+    );
+    sendSuccess(res, result, 'Group members added successfully');
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function deleteGroupMember(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      sendError(res, 'Authentication required', 401);
+      return;
+    }
+
+    const result = await chatService.removeGroupMember(
+      req.params.roomId,
+      req.user.userId,
+      req.user.role,
+      req.params.userId
+    );
+    sendSuccess(res, result, 'Member removed from group');
   } catch (error) {
     next(error);
   }
@@ -133,7 +328,7 @@ export async function getUnreadCounts(
   }
 }
 
-// ─── ADMIN HANDLERS ───
+// ─── ADMIN HANDLERS (PRESERVED) ───
 
 export async function getAdminChatSettings(
   _req: Request,

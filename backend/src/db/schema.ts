@@ -420,19 +420,50 @@ export const bdaMeetings = pgTable(
   ]
 );
 
-// 10. Chat Rooms Table (One active group chat per department)
+// 10. Chat Rooms Table (Supports 'department', 'direct', and 'group' conversations)
 export const chatRooms = pgTable(
   'chat_rooms',
   {
     id: uuid('id').primaryKey().defaultRandom(),
-    departmentId: uuid('department_id')
-      .notNull()
-      .references(() => departments.id, { onDelete: 'cascade' }),
+    roomType: varchar('room_type', { length: 20 }).default('department').notNull(), // 'department' | 'direct' | 'group'
+    departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 120 }),
+    description: varchar('description', { length: 500 }),
+    directPairKey: varchar('direct_pair_key', { length: 80 }), // Canonical sorted "minUuid:maxUuid" for 1-to-1 chats
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
     isActive: boolean('is_active').default(true).notNull(),
   },
   (table) => [
     uniqueIndex('chat_rooms_department_id_unique_idx').on(table.departmentId),
+    uniqueIndex('chat_rooms_direct_pair_key_unique_idx')
+      .on(table.directPairKey)
+      .where(sql`${table.directPairKey} IS NOT NULL`),
+    index('chat_rooms_type_idx').on(table.roomType),
+  ]
+);
+
+// 10b. Chat Room Members Table (Normalized participants for direct & group conversations)
+export const chatRoomMembers = pgTable(
+  'chat_room_members',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    roomId: uuid('room_id')
+      .notNull()
+      .references(() => chatRooms.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    memberRole: varchar('member_role', { length: 20 }).default('member').notNull(), // 'owner' | 'member'
+    joinedAt: timestamp('joined_at', { withTimezone: true }).defaultNow().notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('chat_room_members_room_user_unique_idx').on(table.roomId, table.userId),
+    index('chat_room_members_user_active_idx').on(table.userId, table.isActive),
+    index('chat_room_members_room_active_idx').on(table.roomId, table.isActive),
   ]
 );
 
@@ -470,6 +501,9 @@ export const chatReadStates = pgTable(
     roomId: uuid('room_id')
       .notNull()
       .references(() => chatRooms.id, { onDelete: 'cascade' }),
+    lastReadMessageId: uuid('last_read_message_id').references(() => chatMessages.id, {
+      onDelete: 'set null',
+    }),
     lastReadAt: timestamp('last_read_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -649,9 +683,25 @@ export const chatRoomsRelations = relations(chatRooms, ({ one, many }) => ({
     fields: [chatRooms.departmentId],
     references: [departments.id],
   }),
+  creator: one(users, {
+    fields: [chatRooms.createdBy],
+    references: [users.id],
+  }),
+  members: many(chatRoomMembers),
   messages: many(chatMessages),
   readStates: many(chatReadStates),
   deletionAudits: many(chatDeletionAudits),
+}));
+
+export const chatRoomMembersRelations = relations(chatRoomMembers, ({ one }) => ({
+  room: one(chatRooms, {
+    fields: [chatRoomMembers.roomId],
+    references: [chatRooms.id],
+  }),
+  user: one(users, {
+    fields: [chatRoomMembers.userId],
+    references: [users.id],
+  }),
 }));
 
 export const chatMessagesRelations = relations(chatMessages, ({ one }) => ({
@@ -994,6 +1044,9 @@ export type NewBdaMeeting = InferInsertModel<typeof bdaMeetings>;
 
 export type ChatRoom = InferSelectModel<typeof chatRooms>;
 export type NewChatRoom = InferInsertModel<typeof chatRooms>;
+
+export type ChatRoomMember = InferSelectModel<typeof chatRoomMembers>;
+export type NewChatRoomMember = InferInsertModel<typeof chatRoomMembers>;
 
 export type ChatMessage = InferSelectModel<typeof chatMessages>;
 export type NewChatMessage = InferInsertModel<typeof chatMessages>;

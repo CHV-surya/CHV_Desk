@@ -1,6 +1,6 @@
 import { db } from '../../db/index.js';
 import { dailyActivities, departments, users, projects, userDepartments } from '../../db/schema.js';
-import { eq, and, sql, desc, or, inArray } from 'drizzle-orm';
+import { eq, and, lt, isNull, sql, desc, or, inArray } from 'drizzle-orm';
 import { getTodayDateString, calculateWorkingDuration, formatTime12h } from '../../utils/date.js';
 import { reverseGeocodeCoordinates } from '../../utils/geocode.js';
 
@@ -59,7 +59,91 @@ export interface ActivityFilters {
   userRole?: 'admin' | 'manager' | 'employee';
 }
 
+let lastAutoEndCheckDateIST: string | null = null;
+let autoEndInFlight: Promise<number> | null = null;
+
+/**
+ * Automatically ends any unclosed shift from a previous calendar day (work_date < today IST)
+ * by setting end_time to 11:59 PM IST of that work_date, calculating working_minutes,
+ * and marking status as 'completed'. Preserves join_time, notes, and location fields.
+ */
+export async function autoEndUnclosedPreviousShifts(): Promise<{
+  closedCount: number;
+  todayIST: string;
+}> {
+  const todayIST = getTodayDateString();
+
+  const openPrevious = await db
+    .select({
+      id: dailyActivities.id,
+      workDate: dailyActivities.workDate,
+      joinTime: dailyActivities.joinTime,
+    })
+    .from(dailyActivities)
+    .where(
+      and(
+        lt(dailyActivities.workDate, todayIST),
+        eq(dailyActivities.status, 'working'),
+        isNull(dailyActivities.endTime)
+      )
+    );
+
+  if (openPrevious.length === 0) {
+    lastAutoEndCheckDateIST = todayIST;
+    return { closedCount: 0, todayIST };
+  }
+
+  const now = new Date();
+  let closedCount = 0;
+
+  for (const row of openPrevious) {
+    if (!row.joinTime) continue;
+    const endOfDayIST = new Date(`${row.workDate}T23:59:00+05:30`);
+    const joinDate = new Date(row.joinTime);
+    const effectiveEnd = endOfDayIST.getTime() >= joinDate.getTime() ? endOfDayIST : joinDate;
+    const workingMinutes = Math.max(
+      0,
+      Math.floor((effectiveEnd.getTime() - joinDate.getTime()) / 60000)
+    );
+
+    await db
+      .update(dailyActivities)
+      .set({
+        endTime: effectiveEnd,
+        workingMinutes,
+        status: 'completed',
+        updatedAt: now,
+      })
+      .where(and(eq(dailyActivities.id, row.id), isNull(dailyActivities.endTime)));
+
+    closedCount += 1;
+  }
+
+  lastAutoEndCheckDateIST = todayIST;
+  return { closedCount, todayIST };
+}
+
+/**
+ * Lightweight, once-per-IST-day safeguard so unclosed previous-day shifts are closed
+ * even in local dev or if a cron run was delayed.
+ */
+export async function ensurePreviousShiftsAutoEnded(): Promise<void> {
+  const todayIST = getTodayDateString();
+  if (lastAutoEndCheckDateIST === todayIST) return;
+  if (!autoEndInFlight) {
+    autoEndInFlight = autoEndUnclosedPreviousShifts()
+      .then((res) => res.closedCount)
+      .catch(() => 0)
+      .finally(() => {
+        autoEndInFlight = null;
+      });
+  }
+  await autoEndInFlight;
+}
+
 export async function listActivities(filters: ActivityFilters) {
+  await ensurePreviousShiftsAutoEnded();
+
   const {
     date,
     month,

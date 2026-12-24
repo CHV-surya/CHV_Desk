@@ -2,6 +2,7 @@ import { db } from '../../db/index.js';
 import { dailyActivities, users, departments, userDepartments } from '../../db/schema.js';
 import { eq, and, sql, desc, inArray } from 'drizzle-orm';
 import { getTodayDateString, calculateWorkingDuration, formatTime12h } from '../../utils/date.js';
+import { ensurePreviousShiftsAutoEnded } from '../activities/activity.service.js';
 
 export async function getTodayAttendance(
   filters: { departmentId?: string; status?: string; search?: string },
@@ -9,6 +10,7 @@ export async function getTodayAttendance(
   isAdmin: boolean,
   userRole?: 'admin' | 'manager' | 'employee'
 ) {
+  await ensurePreviousShiftsAutoEnded();
   const today = getTodayDateString();
 
   // Manager department scope validation

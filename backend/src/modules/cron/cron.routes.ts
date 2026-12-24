@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { runRetentionCleanup } from '../retention/retention.service.js';
 import { runChatAutoRetentionCleanup } from '../chat/chat.service.js';
+import { autoEndUnclosedPreviousShifts } from '../activities/activity.service.js';
 import { env } from '../../config/env.js';
 import { sendSuccess, sendError } from '../../utils/response.js';
 
@@ -127,6 +128,34 @@ router.get('/chat-retention', async (req: Request, res: Response, next: NextFunc
       result.skipped
         ? result.reason || 'Chat auto-retention skipped (disabled)'
         : result.message || 'Chat auto-retention cleanup executed successfully'
+    );
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Protected GET endpoint for Vercel Cron: Automatic End-of-Day Shift Closure.
+ *
+ * Runs daily at 18:30 UTC (12:00 AM IST) and automatically closes any unended shift
+ * from a previous calendar date at 11:59 PM IST of that work_date.
+ */
+router.get('/auto-end-shifts', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    if (!verifyCronAuthorization(req)) {
+      sendError(res, 'Unauthorized: Missing or invalid CRON_SECRET token', 401);
+      return;
+    }
+
+    const result = await autoEndUnclosedPreviousShifts();
+
+    sendSuccess(
+      res,
+      {
+        executedAtUTC: new Date().toISOString(),
+        ...result,
+      },
+      `Auto-ended ${result.closedCount} unclosed previous-day shift(s)`
     );
   } catch (error) {
     next(error);

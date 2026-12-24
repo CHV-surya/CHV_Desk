@@ -21,6 +21,10 @@
     {
       "path": "/api/cron/chat-retention",
       "schedule": "45 18 * * *"
+    },
+    {
+      "path": "/api/cron/auto-end-shifts",
+      "schedule": "30 18 * * *"
     }
   ]
 }
